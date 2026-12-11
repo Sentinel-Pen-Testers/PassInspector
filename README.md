@@ -158,7 +158,7 @@ Parameter | Description
 -d, --dcsync | (Optional) File containing the output of a DCSync attack (DOMAIN\USER:RID:LMHASH:NTHASH:::).
 -db, --debug | (Optional) Enable debug messages.
 -dpi, --duplicate-password-identifier | (Optional) Assigns unique identifiers to passwords for detecting reuse without exposing plaintext.
--t, --threads | (Optional) Accepted for compatibility. Local statistics run without worker threads.
+-t, --threads | (Optional) Accepted for compatibility (default: 1). Local statistics run without worker threads.
 -e, --enabled | (Optional) File containing enabled domain users (DOMAIN\USERNAME or USERNAME). BloodHound JSON, Neo4j CSV, or automatic Neo4j queries are also supported.
 -fp, --file-prefix | (Optional) Custom file output prefix (default: timestamp).
 -k, --kerberoastable-users | (Optional) File containing Kerberoastable users. Overrides automatic Neo4j queries.

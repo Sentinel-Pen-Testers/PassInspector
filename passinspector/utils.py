@@ -203,8 +203,9 @@ def gather_arguments():
     parser.add_argument('-su', '--spray-users', help='(OPTIONAL) Match cracked users to list of usernames '
                                                      'that will be sprayed.')
 
-    parser.add_argument('-t', '--threads', type=int, default=4,
-                        help='(OPTIONAL) Accepted for compatibility. Local statistics run without worker threads.')
+    parser.add_argument('-t', '--threads', type=int, default=1,
+                        help='(OPTIONAL) Accepted for compatibility (default: %(default)s). '
+                             'Local statistics run without worker threads.')
 
     # Parse the command-line arguments
     args = parser.parse_args()
