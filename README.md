@@ -164,10 +164,10 @@ Parameter | Description
 -k, --kerberoastable-users | (Optional) File containing Kerberoastable users. Overrides automatic Neo4j queries.
 -lh, --local-hashes | (Optional) LSASS dump file to check for local account password reuse.
 -nd, --no-dehashed | (Optional) Skip DeHashed search.
--nn, --no-neo4j | (Optional) Disable all Neo4j checks.
+-nn, --no-neo4j | (Optional) Run with local files and skip all Neo4j checks.
 -nh, --neo4j-hostname | (Optional) Neo4j hostname or IP (default: localhost).
 -nu, --neo4j-username | (Optional) Neo4j username (default: neo4j).
--np, --neo4j-password | (Optional) Neo4j password (required for automatic queries).
+-np, --neo4j-password | (Optional) Neo4j password for automatic queries. Use `--neo4j-password=` for file-only runs.
 -p, --passwords	(Optional) | File containing cracked passwords from Hashtopolis (NTHASH:PASSWORD).
 --roadrecon-db | (Optional) Path to an already gathered ROADRecon SQLite database. Requires reachable BloodHound Neo4j data with AD user SIDs.
 -ph, --prepare-hashes | (Optional) Prepare hashes for Hashtopolis by outputting unique NT hashes, removing accounts with cleartext passwords.

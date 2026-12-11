@@ -42,6 +42,11 @@ def prepare_data(user_database, headers):
     data = []
     false_counts = {key: 0 for key in CONDITIONAL_HIDE_COLUMNS}
     total_rows = len(user_database)
+    width_columns = [index for index, header in enumerate(headers)
+                     if header not in FIXED_WIDTH_COLUMNS]
+    visibility_columns = [(index, header) for index, header in enumerate(headers)
+                          if header in CONDITIONAL_HIDE_COLUMNS]
+    include_lacks_aes = "LACKS_AES" in headers
 
     for user in user_database:
         notable_str = ", ".join(map(str, user.notable_password)) if user.notable_password else ""
@@ -55,15 +60,17 @@ def prepare_data(user_database, headers):
             user.job_title if user.job_title else "",
             user.description if user.description else ""
         ]
-        if "LACKS_AES" in headers:
+        if include_lacks_aes:
             values.append(str(getattr(user, "lacks_aes", False)))
         data.append(values)
 
-        for col_index, value in enumerate(values):
-            if headers[col_index] not in FIXED_WIDTH_COLUMNS:
-                column_widths[col_index] = max(column_widths[col_index], len(str(value)))
-            if headers[col_index] in CONDITIONAL_HIDE_COLUMNS and value == "False":
-                false_counts[headers[col_index]] += 1
+        for index in width_columns:
+            value_width = len(str(values[index]))
+            if value_width > column_widths[index]:
+                column_widths[index] = value_width
+        for index, header in visibility_columns:
+            if values[index] == "False":
+                false_counts[header] += 1
 
     return data, column_widths, false_counts, total_rows
 

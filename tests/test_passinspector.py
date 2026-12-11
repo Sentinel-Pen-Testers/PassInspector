@@ -5,6 +5,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "tests" / "data"
@@ -15,12 +16,13 @@ from passinspector.passinspector import (
     create_user_database,
     perform_password_search,
     show_results,
+    testNeo4jConnectivity as check_neo4j_connectivity,
 )
 
 BASE_ARGS = [sys.executable, str(PASSINSPECTOR),
              "-d", str(DATA_DIR / "dcsync.txt"),
              "-p", str(DATA_DIR / "cracked.txt"),
-             "-fp", "test"]
+             "-fp", "test", "--no-neo4j"]
 
 
 def run(args):
@@ -35,6 +37,14 @@ class PassInspectorTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode, 0, msg=result.stdout)
         self.assertIn('--roadrecon-db', result.stdout)
+
+    def test_blank_neo4j_password_skips_driver_import(self):
+        args = SimpleNamespace(neo4j_password="")
+        with patch.dict(sys.modules, {"neo4j": None}):
+            returned_args, connected = check_neo4j_connectivity(args)
+
+        self.assertIs(returned_args, args)
+        self.assertFalse(connected)
 
     def test_count_pass_repeat_adds_matching_account_list(self):
         def user(domain, username, nthash):

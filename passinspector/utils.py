@@ -1,6 +1,5 @@
 import argparse
 import json
-from neo4j import GraphDatabase
 import re
 from datetime import datetime
 from passinspector.pass_inspector_args import PassInspectorArgs
@@ -169,6 +168,9 @@ def gather_arguments():
 
     parser.add_argument('-nd', '--no-dehashed', action='store_false', help='(OPTIONAL) Skip DeHashed search')
 
+    parser.add_argument('-nn', '--no-neo4j', action='store_true',
+                        help='(OPTIONAL) Skip Neo4j for file-only runs.')
+
     parser.add_argument('-nh', '--neo4j-hostname', default='neo4j://localhost',
                         help='(OPTIONAL) Neo4j hostname or IP (Default: localhost)')
 
@@ -176,8 +178,7 @@ def gather_arguments():
                         help='(OPTIONAL) Neo4j username for automatic queries (Default: neo4j)')
 
     parser.add_argument('-np', '--neo4j-password', default="bloodhoundcommunityedition",
-                        help='(OPTIONAL) Neo4j password for automatic queries. '
-                             'Must be specified for automatic queries to be attempted')
+                        help='(OPTIONAL) Neo4j password for automatic queries. Use --neo4j-password= to skip Neo4j.')
 
     # Add the -p flag for a file containing cracked passwords
     parser.add_argument('-p', '--passwords', help='(REQUIRED) A file containing all of the cracked '
@@ -207,6 +208,8 @@ def gather_arguments():
 
     # Parse the command-line arguments
     args = parser.parse_args()
+    if args.no_neo4j:
+        args.neo4j_password = ""
     if args.threads < 1:
         parser.error("--threads must be a positive integer")
 
@@ -251,6 +254,8 @@ def list_files_recursive(directory='.'):
 
 
 def neo4j_query(query_string, neo4j_uri, neo4j_user, neo4j_pass):
+    from neo4j import GraphDatabase
+
     try:
         with GraphDatabase.driver(neo4j_uri, auth=(neo4j_user, neo4j_pass)) as driver:
             session = driver.session()

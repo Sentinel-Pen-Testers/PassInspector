@@ -11,7 +11,6 @@ from pathlib import Path
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from neo4j import GraphDatabase
 from tqdm import tqdm
 from passinspector import dehexify, stats, export_xlsx, utils, user, lm_hash_cracker, roadrecon
 from passinspector.check_for_no_aes import check_for_no_aes
@@ -1291,6 +1290,9 @@ def emails_from_neo4j(pi_data, user_database):
     if not pi_data.neo4j_password:
         print("Neo4j checks disabled, skipping email lookup.")
         return user_database
+
+    from neo4j import GraphDatabase
+
     try:
         with GraphDatabase.driver(pi_data.neo4j_url, auth=(pi_data.neo4j_username, pi_data.neo4j_password)) as driver:
             with driver.session() as session:
@@ -1333,6 +1335,11 @@ def emails_from_neo4j(pi_data, user_database):
 
 
 def testNeo4jConnectivity(pi_data):
+    if not pi_data.neo4j_password:
+        return pi_data, False
+
+    from neo4j import GraphDatabase
+
     try:
         with GraphDatabase.driver(pi_data.neo4j_url, auth=(pi_data.neo4j_username, pi_data.neo4j_password)) as driver:
             driver.verify_connectivity()
@@ -1374,6 +1381,8 @@ def retrieve_cred_stuffing_results(pi_data):
             return []
     elif pi_data.neo4j_password:
         # If a Neo4j password was specified, use that
+        from neo4j import GraphDatabase
+
         try:
             with GraphDatabase.driver(pi_data.neo4j_url, auth=(pi_data.neo4j_username, pi_data.neo4j_password)) as driver:
                 session = driver.session()
