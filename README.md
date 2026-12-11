@@ -178,6 +178,15 @@ Parameter | Description
 
 Run this after collecting ROADRecon data and importing the corresponding AD data into BloodHound Neo4j:
 
+The `-p` input must contain `NTHASH:PASSWORD` lines whose NT hashes also occur
+in the `-d` DCSync file. An email-only list, or `email:password` lines, cannot
+establish which DCSync password was cracked. With ROADRecon enabled, the script
+prints counts of valid hashes in each input and their overlap without displaying
+the hashes. The ROADRecon comparison normalizes hash case independently and
+reports recovered matches separately; the main PassInspector analysis is unchanged.
+If there is still no overlap, the comparison stops with an error rather than
+reporting zero privileged accounts.
+
 ```bash
 python -m unittest tests.test_roadrecon -v
 python passinspector/passinspector.py -d dcsync.txt -p cracked.txt \

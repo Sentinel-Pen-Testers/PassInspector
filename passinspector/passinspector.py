@@ -46,6 +46,12 @@ def main():
 
     password_file_lines = utils.open_file(pi_data.cracked_hash_filename, pi_data.debug)
     password_file_lines = deduplicate_passwords(pi_data, password_file_lines)
+    if pi_data.roadrecon_db:
+        valid_cracked, dcsync_hashes, overlap = roadrecon.hash_overlap(
+            dcsync_file_lines, password_file_lines)
+        print('Cracked NT hash input: {} valid unique hash(es); DCSync input: {} '
+              'valid unique NT hash(es); overlap: {} hash(es).'.format(
+                  valid_cracked, dcsync_hashes, overlap))
 
     pi_data.cred_stuffing_accounts = get_cred_stuffing(pi_data)
 
@@ -70,18 +76,6 @@ def main():
         user_database = parse_students(user_database, pi_data.students_filename)
     if pi_data.local_hash_filename:
         user_database = parse_local_hashes(user_database, pi_data.local_hash_filename)
-
-    roadrecon_summary = None
-    if pi_data.roadrecon_db:
-        try:
-            roadrecon_summary = roadrecon.analyze(
-                pi_data.roadrecon_db, user_database, pi_data.neo4j_url,
-                pi_data.neo4j_username, pi_data.neo4j_password,
-                pi_data.file_prefix)
-        except (OSError, ValueError, roadrecon.RoadreconError) as exc:
-            print(f'ERROR: ROADRecon comparison failed: {exc}')
-            return 1
-        print(roadrecon_summary)
 
     lm_hash_cracker.prompt_for_hashcat_binary(user_database)
 
@@ -117,6 +111,17 @@ def main():
     user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(pi_data, user_database)
     pbar.update(1)
     pbar.close()
+    roadrecon_summary = None
+    if pi_data.roadrecon_db:
+        try:
+            roadrecon_summary = roadrecon.analyze(
+                pi_data.roadrecon_db, user_database, pi_data.neo4j_url,
+                pi_data.neo4j_username, pi_data.neo4j_password,
+                pi_data.file_prefix, cracked_hash_lines=password_file_lines)
+        except (OSError, ValueError, roadrecon.RoadreconError) as exc:
+            print(f'ERROR: ROADRecon comparison failed: {exc}')
+            return 1
+        print(roadrecon_summary)
     # Step 9: Check for password reuse (this takes a while compared to the others, so it gets its own loading bar)
     user_database = count_pass_repeat(user_database, pi_data.threads)
     if pi_data.duplicate_pass_identifier:

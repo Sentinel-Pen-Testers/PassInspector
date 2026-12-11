@@ -1,13 +1,65 @@
 """Correlate cracked AD accounts with active Entra directory roles in ROADRecon."""
 
 import json
+import re
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
+from copy import copy
 from pathlib import Path
+
+from passinspector import dehexify
 
 class RoadreconError(Exception):
     """The requested comparison cannot be completed reliably."""
+
+
+NT_HASH = re.compile(r'^[0-9a-fA-F]{32}$')
+
+
+def _hash_index(lines):
+    indexed = {}
+    for line in sorted(lines):
+        hash_value, separator, plaintext = line.partition(':')
+        hash_value = hash_value.strip()
+        if not separator or not NT_HASH.fullmatch(hash_value):
+            continue
+        key = hash_value.lower()
+        if key in indexed and indexed[key] != plaintext:
+            raise RoadreconError('Conflicting plaintexts for one cracked NT hash')
+        indexed[key] = plaintext
+    return indexed
+
+
+def hash_overlap(dcsync_lines, cracked_lines):
+    """Return input counts without revealing customer hashes or passwords."""
+    indexed = _hash_index(cracked_lines)
+    dcsync_hashes = set()
+    for line in dcsync_lines:
+        fields = line.split(':', 4)
+        if len(fields) >= 4 and NT_HASH.fullmatch(fields[3].strip()):
+            dcsync_hashes.add(fields[3].strip().lower())
+    return len(indexed), len(dcsync_hashes), len(dcsync_hashes.intersection(indexed))
+
+
+def _cracked_candidates(users, cracked_lines):
+    """Recover hash matches for this comparison without changing User objects."""
+    indexed = _hash_index(cracked_lines)
+    candidates = []
+    recovered = 0
+    for user in users:
+        if user.cracked:
+            candidates.append(user)
+            continue
+        password = indexed.get(getattr(user, 'nthash', '').strip().lower())
+        if password is None:
+            continue
+        candidate = copy(user)
+        candidate.cracked = True
+        candidate.password = dehexify.dehexify(password) if '$HEX[' in password else password
+        candidates.append(candidate)
+        recovered += 1
+    return candidates, recovered
 
 
 NEO4J_QUERY = (
@@ -150,22 +202,28 @@ def compare(connection, users, identities):
     return matches, counts
 
 
-def analyze(db_path, users, uri, username, password, prefix):
+def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=()):
     path = Path(db_path).resolve()
     if not path.is_file():
         raise RoadreconError('ROADRecon database not found: ' + str(path))
-    cracked = [user for user in users if user.cracked]
+    cracked, recovered = _cracked_candidates(users, cracked_hash_lines)
+    if not cracked:
+        raise RoadreconError(
+            'No DCSync accounts matched a cracked NT hash. Check the printed '
+            'overlap counts and confirm that -d and -p are from the same assessment.')
     identities = _bloodhound_sids(cracked, uri, username, password)
     try:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
-            matches, counts = compare(connection, users, identities)
+            matches, counts = compare(connection, cracked, identities)
+            counts['roadrecon_only_hash_matches'] = recovered
     except sqlite3.DatabaseError as exc:
         raise RoadreconError('Could not read ROADRecon SQLite data: ' + str(exc)) from exc
     output = Path('passinspector_roadrecon_{}.json'.format(prefix))
     output.write_text(json.dumps({'summary': counts, 'matches': matches}, indent=2) + '\n',
                       encoding='utf-8')
     return ('ROADRecon: {privileged_cracked_accounts} cracked synced account(s) with active '
-            'Entra roles, from {cracked_dcsync_accounts} cracked DCSync account(s). '
+            'Entra roles, from {cracked_dcsync_accounts} cracked DCSync account(s) '
+            '({roadrecon_only_hash_matches} hash match(es) recovered by ROADRecon normalization). '
             'Unresolved: {bloodhound_missing_or_ambiguous} BloodHound identity, '
             '{rid_mismatch} RID mismatch, {roadrecon_missing_or_ambiguous_synced} '
             'ROADRecon synced identity. Details: {output}').format(output=output, **counts)

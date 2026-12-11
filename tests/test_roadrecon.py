@@ -144,6 +144,36 @@ class RoadreconTests(unittest.TestCase):
             self.assertIn('1 cracked', summary)
             self.assertEqual(report['matches'][0]['ad_sid'], SID)
 
+    def test_analyze_rejects_zero_cracked_dcsync_accounts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / 'roadrecon.db'
+            disk = sqlite3.connect(db_path)
+            self.db.commit()
+            self.db.backup(disk)
+            disk.close()
+            with self.assertRaisesRegex(roadrecon.RoadreconError, 'No DCSync accounts matched'):
+                roadrecon.analyze(db_path, [ad_user(cracked=False)],
+                                  'bolt://localhost', 'neo4j', 'pw', 'sample')
+
+    def test_roadrecon_recovers_hash_case_without_changing_core_user(self):
+        hashed = 'ABCDEF0123456789ABCDEF0123456789'
+        original = ad_user(cracked=False)
+        original.nthash = hashed
+        lines = [hashed.lower() + ':RecoveredPassword!']
+        self.assertEqual(roadrecon.hash_overlap([
+            'CORP\\alice:1101:aad3b435b51404eeaad3b435b51404ee:' + hashed + ':::'
+        ], lines), (1, 1, 1))
+        candidates, recovered = roadrecon._cracked_candidates([original], lines)
+        self.assertEqual(recovered, 1)
+        self.assertFalse(original.cracked)
+        self.assertEqual(candidates[0].password, 'RecoveredPassword!')
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)', ('role-1', 'entra-1'))
+        matches, counts = roadrecon.compare(self.db, candidates, self.identities)
+        self.assertEqual(counts['privileged_cracked_accounts'], 1)
+        self.assertEqual(matches[0]['password'], 'RecoveredPassword!')
+
 
 if __name__ == '__main__':
     unittest.main()
