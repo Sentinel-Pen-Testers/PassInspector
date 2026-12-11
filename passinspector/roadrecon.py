@@ -270,7 +270,9 @@ def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=
         raise RoadreconError(
             'No DCSync accounts matched a cracked NT hash. Check the printed '
             'overlap counts and confirm that -d and -p are from the same assessment.')
+    print('ROADRecon: retrieving AD SIDs from BloodHound...', flush=True)
     identities = _bloodhound_sids(cracked, uri, username, password)
+    print('ROADRecon: comparing synced accounts and roles...', flush=True)
     try:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as connection:
             matches, counts = compare(connection, cracked, identities)

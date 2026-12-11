@@ -74,8 +74,8 @@ def main():
 
     lm_hash_cracker.prompt_for_hashcat_binary(user_database)
 
-    # Create a progress bar with eight steps
-    pbar = tqdm(total=8, desc="Calculating statistics", ncols=100, leave=False)
+    # These seven steps precede ROADRecon matching and report generation.
+    pbar = tqdm(total=7, desc="Calculating statistics", ncols=100, leave=True)
     # Step 1: Calculate password lengths for enabled and all users
     stat_enabled_shortest, stat_enabled_longest, result_enabled_shortest_passwords, result_enabled_longest_passwords, \
         stat_all_shortest, stat_all_longest, result_all_shortest_passwords, result_all_longest_passwords = \
@@ -95,15 +95,16 @@ def main():
     # Step 5: Inspect LM hash usage
     text_lm_hashes, result_lm_hash_users = lm_hash_inspection(user_database, pi_data.threads)
     pbar.update(1)
-    # Step 7: Check for credential stuffing matches
+    # Step 6: Check for credential stuffing matches
     text_cred_stuffing, result_cred_stuffing = cred_stuffing_check(pi_data.cred_stuffing_accounts, user_database)
     pbar.update(1)
-    # Step 8: Check for spray matches
+    # Step 7: Check for spray matches
     user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(pi_data, user_database)
     pbar.update(1)
     pbar.close()
     roadrecon_summary = None
     if pi_data.roadrecon_db:
+        print("ROADRecon: matching cracked accounts to BloodHound and Entra roles...", flush=True)
         try:
             roadrecon_summary = roadrecon.analyze(
                 pi_data.roadrecon_db, user_database, pi_data.neo4j_url,
@@ -113,12 +114,15 @@ def main():
             print(f'ERROR: ROADRecon comparison failed: {exc}')
             return 1
         print(roadrecon_summary)
-    # Step 9: Check for password reuse (this takes a while compared to the others, so it gets its own loading bar)
+    print("Counting password repeats...", flush=True)
     user_database = count_pass_repeat(user_database, pi_data.threads)
     if pi_data.duplicate_pass_identifier:
+        print("Checking duplicate password identifiers...", flush=True)
         user_database = calc_duplicate_password_identifier(user_database, pi_data.threads)
+    print("Checking AES hash availability...", flush=True)
     user_database = check_for_no_aes(pi_data.dcsync_filename, user_database)
 
+    print("Preparing report statistics...", flush=True)
     printed_stats = show_results(stat_enabled_shortest, stat_enabled_longest, stat_all_shortest, stat_all_longest,
                                  text_custom_search, text_admin_pass_reuse, text_lm_hashes,
                                  text_cred_stuffing, num_spray_matches,
@@ -1216,7 +1220,7 @@ def count_pass_repeat(user_database, threads=4):
         accounts_by_hash.setdefault(user.nthash, []).append((user, name))
 
     for user in tqdm(user_database, desc="Counting password repeats (May take a while)",
-                     ncols=80, file=sys.stdout, leave=False):
+                     ncols=80, file=sys.stdout, leave=True):
         accounts = accounts_by_hash[user.nthash]
         user.pass_repeat = len(accounts)
         user.pass_repeat_accounts = [name for account, name in accounts if account is not user]
