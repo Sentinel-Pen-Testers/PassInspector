@@ -349,10 +349,6 @@ def _format_role_statistics(statistics):
     lines = ['ROADRecon active role statistics (unique cracked synced accounts):']
     for role in statistics:
         lines.append('{}: {}'.format(role['role'], role['account_count']))
-        for user in role['users']:
-            paths = ', '.join(sorted({path['source'] for path in user['assignment_paths']}))
-            lines.append('  {} | {} | {}'.format(
-                user['ad_account'], user['entra_upn'] or '(no Entra UPN)', paths))
     return '\n'.join(lines)
 
 

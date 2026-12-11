@@ -213,8 +213,9 @@ The comparison reads `roadrecon.db` without modifying it. It creates
 and SID, Entra object ID and UPN, account enabled state, active role names, and
 whether each role was assigned to the user or to a group containing the user
 directly. The normal text results also include a count and a pointer to the JSON
-report. They now list each active role, its unique cracked-account count, and
-the matched AD accounts and Entra UPNs with direct or group assignment paths.
+report. They list each active role and its unique cracked-account count without
+printing per-account role details. The Excel report shows roles on matched AD
+account rows; the JSON retains Entra UPNs and assignment paths.
 Global Administrator, Privileged Role Administrator, Privileged Authentication
 Administrator, and Application Administrator appear first, including zero counts.
 The JSON has the same breakdown under `role_statistics` and counts under

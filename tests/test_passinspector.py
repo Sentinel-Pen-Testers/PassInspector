@@ -339,7 +339,10 @@ class PassInspectorTests(unittest.TestCase):
             'privileged_cracked_accounts': 1,
             'cracked_dcsync_accounts': 2,
             'role_counts': {'Global Administrator': 1,
-                            'Application Administrator': 1},
+                            'Privileged Role Administrator': 0,
+                            'Privileged Authentication Administrator': 0,
+                            'Application Administrator': 1,
+                            'Custom Administrator': 1},
         }
         output = StringIO()
         with redirect_stdout(output):
@@ -350,7 +353,8 @@ class PassInspectorTests(unittest.TestCase):
                 'Cracked synced accounts in Global Administrator role: 1',
                 'Cracked synced accounts in Privileged Role Administrator role: 0',
                 'Cracked synced accounts in Privileged Authentication Administrator role: 0',
-                'Cracked synced accounts in Application Administrator role: 1'):
+                'Cracked synced accounts in Application Administrator role: 1',
+                'Cracked synced accounts in Custom Administrator role: 1'):
             self.assertIn(line, results)
             self.assertIn(line, output.getvalue())
 

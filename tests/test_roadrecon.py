@@ -186,7 +186,8 @@ class RoadreconTests(unittest.TestCase):
             self.assertEqual(returned_report, report)
             self.assertIn('1 cracked', summary)
             self.assertIn('Global Administrator: 1', summary)
-            self.assertIn('corp.example\\alice | different.upn@example.com', summary)
+            self.assertNotIn('corp.example\\alice', summary)
+            self.assertNotIn('different.upn@example.com', summary)
             self.assertEqual(report['matches'][0]['ad_sid'], SID)
             self.assertEqual(report['summary']['role_counts']['Global Administrator'], 1)
             self.assertEqual(report['role_statistics'][0]['users'][0]['ad_account'],

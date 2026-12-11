@@ -147,8 +147,9 @@ def main():
                                  num_pass_spray_matches, user_database,
                                  roadrecon_counts=roadrecon_report['summary'] if roadrecon_report else None)
     if roadrecon_summary:
-        print(roadrecon_summary)
-        printed_stats += '\n' + roadrecon_summary + '\n'
+        roadrecon_overview = roadrecon_summary.split('\n', 1)[0]
+        print(roadrecon_overview)
+        printed_stats += '\n' + roadrecon_overview + '\n'
     # The following will return a list of lines to write to the log file
     stats_to_write_to_file = stats.print_statistics(user_database, pi_data.output_filename)
 
@@ -986,9 +987,9 @@ def show_results(stat_enabled_shortest, stat_enabled_longest, stat_all_shortest,
             f"{roadrecon_counts['privileged_cracked_accounts']}/"
             f"{roadrecon_counts['cracked_dcsync_accounts']}", results_text)
         role_counts = roadrecon_counts['role_counts']
-        for role_name in roadrecon.PRIORITY_ROLES:
+        for role_name, count in role_counts.items():
             results_text += utils.print_and_log(
-                f'Cracked synced accounts in {role_name} role: {role_counts.get(role_name, 0)}',
+                f'Cracked synced accounts in {role_name} role: {count}',
                 results_text)
     results_text += utils.print_and_log(f"Average employee password length: {avg_pass_len}", results_text)
     results_text += utils.print_and_log(f"Average enabled employee password length: {enabled_avg_pass_len}",
