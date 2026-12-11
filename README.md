@@ -53,6 +53,13 @@ PassInspector generates three output files:
 * results.txt – Includes key findings such as shortest/longest passwords, administrative password reuse, and more.
 * Excel Report – An .xlsx file with various columns for manual investigation.
 
+When spray password input is provided, "Spray Matches" counts enabled accounts
+matched to the spray-user list by username, domain, or email whose passwords are
+in the spray password list. "Enabled Accounts with Sprayable Passwords" counts
+every enabled account with a listed password, including accounts absent from
+the spray-user list. With Neo4j connected, account details are requested only
+for usernames present in the DCSync input.
+
 ## Installation
 ### Pipx Installation
 `pipx install git+https://github.com/Sentinel-Pen-Testers/PassInspector`

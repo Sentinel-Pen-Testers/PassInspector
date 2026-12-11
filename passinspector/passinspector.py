@@ -112,8 +112,11 @@ def main():
         text_cred_stuffing, result_cred_stuffing = cred_stuffing_check(pi_data.cred_stuffing_accounts, user_database)
         progress.advance(task)
 
-        progress.update(task, description='Calculating statistics: spray matches')
-        user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(pi_data, user_database)
+        progress.update(task, description='Calculating statistics: checking spray inputs')
+        user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(
+            pi_data, user_database,
+            progress_callback=lambda stage: progress.update(
+                task, description=f'Calculating statistics: {stage}'))
         progress.advance(task)
         progress.update(task, description='Calculating statistics: complete')
     roadrecon_summary = None
@@ -161,12 +164,15 @@ def main():
     print("Done!")
 
 
-def check_if_spray(pi_data, user_database):
+def check_if_spray(pi_data, user_database, neo4j_connectivity=None, progress_callback=None):
     num_spray_matches = 0
     num_pass_spray_matches = 0
-    neo4j_connectivity = False
-    if pi_data.neo4j_password:
-        _, neo4j_connectivity = testNeo4jConnectivity(pi_data)
+    if neo4j_connectivity is None:
+        neo4j_connectivity = False
+        if pi_data.neo4j_password:
+            if progress_callback:
+                progress_callback('checking BloodHound connection')
+            _, neo4j_connectivity = testNeo4jConnectivity(pi_data)
 
     # Return default values if no spray files are provided and Neo4j is unavailable
     if not pi_data.spray_users_filename and not pi_data.spray_passwords_filename and not neo4j_connectivity:
@@ -175,6 +181,8 @@ def check_if_spray(pi_data, user_database):
 
     # Step 1: Fetch emails from Neo4j if Neo4j connectivity is available
     if neo4j_connectivity:
+        if progress_callback:
+            progress_callback('fetching BloodHound account details')
         if pi_data.debug:
             print("Fetching emails from Neo4j...")
         user_database = emails_from_neo4j(pi_data, user_database)
@@ -182,37 +190,37 @@ def check_if_spray(pi_data, user_database):
     # Step 2: Import data from external spray users file if provided
     spray_users = []
     if pi_data.spray_users_filename:
+        if progress_callback:
+            progress_callback('loading spray users')
         spray_users = utils.file_to_userlist(pi_data.spray_users_filename)
         if pi_data.debug:
             print("DEBUG: Spray users provided")
             print(spray_users)
 
     # Step 3: Determine which users in the user database were found externally
+    if progress_callback:
+        progress_callback('matching spray users')
+    any_domain_names = set()
+    account_names = set()
+    spray_emails = set()
+    for external_user in spray_users:
+        username = external_user['USERNAME'].lower()
+        domain = external_user['DOMAIN']
+        if domain:
+            domain = domain.lower()
+            account_names.add((username, domain))
+            spray_emails.add(f'{username}@{domain}')
+        else:
+            any_domain_names.add(username)
+
     externally_found_users = []
     for user in user_database:
-        for external_user in spray_users:
-            if user in externally_found_users:  # Skip if user is already added
-                break
-
-            # Check if username matches
-            if user.username.lower() == external_user['USERNAME'].lower():
-                # Match domain if provided
-                if external_user['DOMAIN'] and user.domain.lower() == external_user['DOMAIN'].lower():
-                    externally_found_users.append(user)
-                    user.spray_user = True
-                    break
-                elif not external_user['DOMAIN']:  # Match username only if DOMAIN is None
-                    externally_found_users.append(user)
-                    user.spray_user = True
-                    break
-
-            # Check if spray_user in "username@domain.com" format matches the email
-            if external_user['DOMAIN']:  # Check only if DOMAIN is present
-                spray_email = f"{external_user['USERNAME']}@{external_user['DOMAIN']}".lower()
-                if user.email and user.email.lower() == spray_email:
-                    externally_found_users.append(user)
-                    user.spray_user = True
-                    break
+        username = user.username.lower()
+        user.spray_user = (username in any_domain_names or
+                           (username, (user.domain or '').lower()) in account_names or
+                           bool(user.email and user.email.lower() in spray_emails))
+        if user.spray_user:
+            externally_found_users.append(user)
 
     if pi_data.debug:
         print("DEBUG: Externally found users")
@@ -220,24 +228,25 @@ def check_if_spray(pi_data, user_database):
 
     # Step 4: Check passwords from spray file if provided
     if pi_data.spray_passwords_filename:
+        if progress_callback:
+            progress_callback('matching spray passwords')
         print("Checking passwords from spray file...")
         with open(pi_data.spray_passwords_filename, 'r') as passwords_file:
             spray_passwords = [password.strip().lower() for password in passwords_file]
             if pi_data.debug:
                 print("DEBUG: Provided spray passwords")
                 print(spray_passwords)
+        spray_password_set = set(spray_passwords)
 
         for user in user_database:
-            if user.spray_user and user.password and user.password.lower() in spray_passwords:
-                user.spray_password = True
-            else:
-                user.spray_password = False
+            user.spray_password = bool(user.password and user.password.lower() in spray_password_set)
 
     # Step 5: Calculate stats
     if pi_data.spray_passwords_filename:
         for user in externally_found_users:
             if user.spray_password and user.enabled:
                 num_spray_matches += 1
+        for user in user_database:
             if user.spray_password and user.enabled:
                 num_pass_spray_matches += 1
     elif pi_data.debug:
@@ -1335,19 +1344,24 @@ def emails_from_neo4j(pi_data, user_database):
 
     from neo4j import GraphDatabase
 
+    usernames = sorted({user.username.upper() for user in user_database})
+    if not usernames:
+        return user_database
+
     try:
         with GraphDatabase.driver(pi_data.neo4j_url, auth=(pi_data.neo4j_username, pi_data.neo4j_password)) as driver:
             with driver.session() as session:
-                # Run one big query to fetch user email, job title, and description info from Neo4j
+                # Return details only for names present in this DCSync run.
                 query = (
                     "MATCH (u:User) "
+                    "WHERE toUpper(u.samaccountname) IN $names "
                     "RETURN toUpper(u.samaccountname) AS username, "
                     "toUpper(u.domain) AS domain, "
                     "u.email AS email, "
                     "u.title AS title, "
                     "u.description AS description"
                 )
-                results = session.run(query)
+                results = session.run(query, names=usernames)
                 # Build a mapping: (username, domain) -> {email, title, description}
                 user_info_map = {}
                 for record in results:

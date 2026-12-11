@@ -6,7 +6,7 @@ from io import StringIO
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
@@ -16,8 +16,10 @@ PASSINSPECTOR = ROOT_DIR / "passinspector" / "passinspector.py"
 from passinspector import export_xlsx
 from passinspector.passinspector import (
     add_cleartext_creds,
+    check_if_spray,
     count_pass_repeat,
     create_user_database,
+    emails_from_neo4j,
     filter_cleartext,
     perform_password_search,
     show_results,
@@ -166,6 +168,104 @@ class PassInspectorTests(unittest.TestCase):
             " (1 contained leetspeech). 2 of these belonged to enabled users.",
         )
         self.assertEqual(perform_password_search(users, []), ("", []))
+
+    def test_spray_matching_preserves_name_domain_and_email_rules(self):
+        with TemporaryDirectory() as dirname:
+            spray_users = Path(dirname) / 'spray_users.txt'
+            spray_passwords = Path(dirname) / 'spray_passwords.txt'
+            spray_users.write_text('alice\nbob@corp.example\ncarol@other.example\n'
+                                   'bob@corp.example\n', encoding='utf-8')
+            spray_passwords.write_text('welcome\nPASSWORD1\n', encoding='utf-8')
+            args = SimpleNamespace(neo4j_password='', spray_users_filename=str(spray_users),
+                                   spray_passwords_filename=str(spray_passwords), debug=False)
+
+            def account(name, domain, email, password, enabled=True):
+                return SimpleNamespace(username=name, domain=domain, email=email,
+                                       password=password, enabled=enabled,
+                                       spray_user=False, spray_password=False)
+
+            users = [account('ALICE', 'one.example', None, 'Welcome'),
+                     account('bob', 'CORP.EXAMPLE', None, 'Password1'),
+                     account('carol', 'corp.example', 'carol@other.example', 'welcome'),
+                     account('bob', 'other.example', None, 'Password1'),
+                     account('nobody', 'corp.example', None, 'welcome')]
+            stages = []
+            with redirect_stdout(StringIO()):
+                returned, user_matches, password_matches = check_if_spray(
+                    args, users, neo4j_connectivity=False, progress_callback=stages.append)
+
+        self.assertIs(returned, users)
+        self.assertEqual([user.spray_user for user in users],
+                         [True, True, True, False, False])
+        self.assertEqual([user.spray_password for user in users],
+                         [True, True, True, True, True])
+        self.assertEqual((user_matches, password_matches), (3, 5))
+        self.assertEqual(stages, ['loading spray users', 'matching spray users',
+                                  'matching spray passwords'])
+
+    def test_neo4j_email_lookup_requests_only_dcsync_usernames(self):
+        session = MagicMock()
+        session.run.return_value = [
+            {'username': 'ALICE', 'domain': 'CORP.EXAMPLE',
+             'email': 'alice@example.invalid', 'title': 'Admin', 'description': 'Synthetic'},
+            {'username': 'ALICE', 'domain': 'OTHER.EXAMPLE',
+             'email': 'other@example.invalid', 'title': 'User', 'description': 'Other domain'},
+        ]
+        driver = MagicMock()
+        driver.__enter__.return_value = driver
+        driver.session.return_value.__enter__.return_value = session
+        graph = SimpleNamespace(driver=MagicMock(return_value=driver))
+        args = SimpleNamespace(neo4j_password='pw', neo4j_url='bolt://localhost',
+                               neo4j_username='neo4j')
+        users = [SimpleNamespace(username='Alice', domain='corp.example'),
+                 SimpleNamespace(username='alice', domain='other.example'),
+                 SimpleNamespace(username='Bob', domain='corp.example')]
+        with patch.dict(sys.modules, {'neo4j': SimpleNamespace(GraphDatabase=graph)}):
+            self.assertIs(emails_from_neo4j(args, users), users)
+
+        query = session.run.call_args.args[0]
+        self.assertIn('toUpper(u.samaccountname) IN $names', query)
+        self.assertEqual(session.run.call_args.kwargs['names'], ['ALICE', 'BOB'])
+        self.assertEqual(users[0].email, 'alice@example.invalid')
+        self.assertEqual(users[1].email, 'other@example.invalid')
+        self.assertIsNone(users[2].email)
+
+    def test_spray_password_count_does_not_require_spray_user_file(self):
+        with TemporaryDirectory() as dirname:
+            spray_passwords = Path(dirname) / 'spray_passwords.txt'
+            spray_passwords.write_text('welcome\n', encoding='utf-8')
+            args = SimpleNamespace(neo4j_password='', spray_users_filename=None,
+                                   spray_passwords_filename=str(spray_passwords), debug=False)
+            user = SimpleNamespace(username='alice', domain='corp.example', email=None,
+                                   password='Welcome', enabled=True, spray_user=False,
+                                   spray_password=False)
+            with redirect_stdout(StringIO()):
+                _, user_matches, password_matches = check_if_spray(
+                    args, [user], neo4j_connectivity=False)
+
+        self.assertFalse(user.spray_user)
+        self.assertTrue(user.spray_password)
+        self.assertEqual((user_matches, password_matches), (0, 1))
+
+    def test_neo4j_enrichment_still_runs_without_spray_files(self):
+        args = SimpleNamespace(neo4j_password='pw', spray_users_filename=None,
+                               spray_passwords_filename=None, debug=False)
+        user = SimpleNamespace(username='alice', domain='corp.example', email=None,
+                               password='Synthetic!', enabled=True, spray_user=False,
+                               spray_password=False)
+
+        def enrich(_args, users):
+            users[0].email = 'alice@example.invalid'
+            return users
+
+        with patch('passinspector.passinspector.testNeo4jConnectivity',
+                   return_value=(args, True)), \
+             patch('passinspector.passinspector.emails_from_neo4j', side_effect=enrich) as lookup:
+            returned, user_matches, password_matches = check_if_spray(args, [user])
+
+        lookup.assert_called_once()
+        self.assertEqual((user_matches, password_matches), (0, 0))
+        self.assertEqual(returned[0].email, 'alice@example.invalid')
 
     def test_cleartext_import_preserves_input_order_and_existing_passwords(self):
         lines = [
