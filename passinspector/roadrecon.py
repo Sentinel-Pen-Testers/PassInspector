@@ -25,6 +25,11 @@ ROLE_ALIASES = {
     'company administrator': 'Global Administrator',
 }
 ROLE_CANONICAL = {name.casefold(): name for name in PRIORITY_ROLES}
+IMPLICIT_ROLE_IDS = (
+    'a0b1b346-4d3e-4e8b-98f8-753987be4970',
+    '10dae51f-b6af-4016-8d66-8c2a99b929b3',
+    '2af84b1e-32c8-42b7-82bc-daa82404023b',
+)
 
 
 def _hash_index(lines):
@@ -164,6 +169,69 @@ def _bloodhound_sids(users, uri, username, password):
     return identities
 
 
+def _active_roles_by_user(connection, wanted_ids):
+    """Read role edges once and retain assignments for matched Entra users."""
+    placeholders = ', '.join('?' for _ in IMPLICIT_ROLE_IDS)
+    directory_roles = defaultdict(list)
+    for role_id, name in connection.execute(
+            'SELECT objectId, displayName FROM DirectoryRoles '
+            'WHERE COALESCE(roleDisabled, 0) = 0 '
+            f'AND LOWER(COALESCE(roleTemplateId, objectId)) NOT IN ({placeholders})',
+            IMPLICIT_ROLE_IDS):
+        if role_id is not None:
+            directory_roles[role_id].append(name)
+
+    definitions = defaultdict(list)
+    for role_id, name in connection.execute(
+            'SELECT objectId, displayName FROM RoleDefinitions '
+            'WHERE COALESCE(isEnabled, 1) = 1 '
+            f'AND LOWER(COALESCE(templateId, objectId)) NOT IN ({placeholders})',
+            IMPLICIT_ROLE_IDS):
+        if role_id is not None:
+            definitions[role_id].append(name)
+
+    group_members = defaultdict(set)
+    for group_id, user_id in connection.execute(
+            'SELECT "Group", "User" FROM lnk_group_member_user'):
+        if group_id is not None and user_id in wanted_ids:
+            group_members[group_id].add(user_id)
+
+    roles = defaultdict(set)
+    for role_id, user_id in connection.execute(
+            'SELECT "DirectoryRole", "User" FROM lnk_role_member_user'):
+        if user_id in wanted_ids:
+            roles[user_id].update((name, 'direct directory role', None)
+                                  for name in directory_roles.get(role_id, ()))
+
+    for role_id, group_id in connection.execute(
+            'SELECT "DirectoryRole", "Group" FROM lnk_role_member_group'):
+        if group_id in group_members:
+            for user_id in group_members[group_id]:
+                roles[user_id].update((name, 'group directory role', None)
+                                      for name in directory_roles.get(role_id, ()))
+
+    for principal_id, role_id, scope in connection.execute(
+            'SELECT principalId, roleDefinitionId, resourceScopes FROM RoleAssignments'):
+        names = definitions.get(role_id, ())
+        if principal_id in wanted_ids:
+            roles[principal_id].update((name, 'direct role assignment', scope)
+                                       for name in names)
+        if principal_id in group_members:
+            for user_id in group_members[principal_id]:
+                roles[user_id].update((name, 'group role assignment', scope)
+                                      for name in names)
+
+    def sql_order(value):
+        return (value is not None, value or '')
+
+    return {
+        user_id: [dict(name=name or '(unnamed role)', source=source, scope=scope)
+                  for name, source, scope in sorted(entries,
+                      key=lambda row: tuple(sql_order(value) for value in row))]
+        for user_id, entries in roles.items()
+    }
+
+
 def compare(connection, users, identities):
     """Return confirmed matches and counts; never infer identity from a UPN."""
     _validate_schema(connection)
@@ -172,6 +240,13 @@ def compare(connection, users, identities):
         'cracked_dcsync_accounts', 'bloodhound_missing_or_ambiguous',
         'rid_mismatch', 'roadrecon_missing_or_ambiguous_synced',
         'synced_without_active_role', 'privileged_cracked_accounts')}
+    synced_by_sid = defaultdict(list)
+    for sid, cloud_id, upn, account_enabled in connection.execute(
+            'SELECT UPPER(onPremisesSecurityIdentifier), objectId, '
+            'userPrincipalName, accountEnabled FROM Users WHERE dirSyncEnabled = 1'):
+        synced_by_sid[sid].append((cloud_id, upn, account_enabled))
+
+    candidates = []
     for user in users:
         if not user.cracked:
             continue
@@ -185,17 +260,17 @@ def compare(connection, users, identities):
                 int(sid.rsplit('-', 1)[-1]) != int(user.rid):
             counts['rid_mismatch'] += 1
             continue
-        road_user = connection.execute(
-            'SELECT objectId, userPrincipalName, accountEnabled FROM Users '
-            'WHERE UPPER(onPremisesSecurityIdentifier) = ? AND dirSyncEnabled = 1',
-            (sid,)).fetchall()
+        road_user = synced_by_sid.get(sid, ())
         if len(road_user) != 1:
             counts['roadrecon_missing_or_ambiguous_synced'] += 1
             continue
         cloud_id, upn, account_enabled = road_user[0]
-        roles = [dict(name=name or '(unnamed role)', source=source, scope=scope)
-                 for name, source, scope in connection.execute(
-                     ROLE_QUERY, (cloud_id, cloud_id, cloud_id, cloud_id))]
+        candidates.append((user, sid, cloud_id, upn, account_enabled))
+
+    wanted_ids = {row[2] for row in candidates if row[2] is not None}
+    roles_by_user = _active_roles_by_user(connection, wanted_ids) if wanted_ids else {}
+    for user, sid, cloud_id, upn, account_enabled in candidates:
+        roles = roles_by_user.get(cloud_id, ())
         if not roles:
             counts['synced_without_active_role'] += 1
             continue

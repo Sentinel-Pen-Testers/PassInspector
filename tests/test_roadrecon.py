@@ -84,6 +84,33 @@ class RoadreconTests(unittest.TestCase):
         matches, _ = roadrecon.compare(self.db, [ad_user()], self.identities)
         self.assertEqual(matches[0]['roles'][0]['source'], 'group directory role')
 
+    def test_bulk_role_lookup_matches_original_query(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('directory-role', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('disabled-role', 'Disabled Administrator', 1, None))
+        self.db.execute('INSERT INTO RoleDefinitions VALUES (?,?,?,?)',
+                        ('definition', 'Application Administrator', 1, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)',
+                        ('directory-role', 'entra-1'))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)',
+                        ('disabled-role', 'entra-1'))
+        self.db.execute('INSERT INTO lnk_group_member_user VALUES (?,?)',
+                        ('group-1', 'entra-1'))
+        self.db.execute('INSERT INTO lnk_role_member_group VALUES (?,?)',
+                        ('directory-role', 'group-1'))
+        self.db.execute('INSERT INTO RoleAssignments VALUES (?,?,?)',
+                        ('entra-1', 'definition', '["/"]'))
+        self.db.execute('INSERT INTO RoleAssignments VALUES (?,?,?)',
+                        ('group-1', 'definition', '["/"]'))
+
+        expected = [dict(name=name or '(unnamed role)', source=source, scope=scope)
+                    for name, source, scope in self.db.execute(
+                        roadrecon.ROLE_QUERY, ('entra-1',) * 4)]
+        actual = roadrecon._active_roles_by_user(self.db, {'entra-1'})['entra-1']
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(actual), 4)
+
     def test_no_false_match_for_missing_or_mismatched_identity(self):
         self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
                         ('role-1', 'Global Administrator', 0, None))
@@ -98,6 +125,18 @@ class RoadreconTests(unittest.TestCase):
             with self.subTest(user=user, identities=identities):
                 matches, _ = roadrecon.compare(self.db, [user], identities)
                 self.assertEqual(matches, [])
+
+    def test_duplicate_synced_sid_remains_ambiguous(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)',
+                        ('role-1', 'entra-1'))
+        self.db.execute('INSERT INTO Users VALUES (?,?,?,?,?)',
+                        ('entra-duplicate', 'duplicate@example.com', SID, 1, 1))
+
+        matches, counts = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches, [])
+        self.assertEqual(counts['roadrecon_missing_or_ambiguous_synced'], 1)
 
     def test_cloud_only_and_disabled_role_are_excluded(self):
         self.db.execute('UPDATE Users SET dirSyncEnabled = 0')
