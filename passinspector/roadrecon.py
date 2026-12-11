@@ -15,6 +15,16 @@ class RoadreconError(Exception):
 
 
 NT_HASH = re.compile(r'^[0-9a-fA-F]{32}$')
+PRIORITY_ROLES = (
+    'Global Administrator',
+    'Privileged Role Administrator',
+    'Privileged Authentication Administrator',
+    'Application Administrator',
+)
+ROLE_ALIASES = {
+    'company administrator': 'Global Administrator',
+}
+ROLE_CANONICAL = {name.casefold(): name for name in PRIORITY_ROLES}
 
 
 def _hash_index(lines):
@@ -202,6 +212,55 @@ def compare(connection, users, identities):
     return matches, counts
 
 
+def role_statistics(matches):
+    """Group unique cracked Entra users by active role and assignment path."""
+    by_role = defaultdict(dict)
+    display_names = {}
+    for match in matches:
+        user_id = match['entra_object_id']
+        for role in match['roles']:
+            reported_name = role['name'].strip()
+            key = reported_name.casefold()
+            if key in ROLE_ALIASES:
+                name = ROLE_ALIASES[key]
+            elif key in ROLE_CANONICAL:
+                name = ROLE_CANONICAL[key]
+            else:
+                name = display_names.setdefault(key, reported_name)
+            users = by_role[name]
+            if user_id not in users:
+                users[user_id] = {
+                    'ad_account': match['ad_account'],
+                    'entra_upn': match['entra_upn'],
+                    'assignment_paths': [],
+                }
+            path = {'source': role['source'], 'scope': role['scope']}
+            if path not in users[user_id]['assignment_paths']:
+                users[user_id]['assignment_paths'].append(path)
+    ordered = list(PRIORITY_ROLES) + sorted(
+        (name for name in by_role if name not in PRIORITY_ROLES), key=str.casefold)
+    return [
+        {
+            'role': name,
+            'account_count': len(by_role[name]),
+            'users': sorted(by_role[name].values(),
+                            key=lambda user: user['ad_account'].casefold()),
+        }
+        for name in ordered
+    ]
+
+
+def _format_role_statistics(statistics):
+    lines = ['ROADRecon active role statistics (unique cracked synced accounts):']
+    for role in statistics:
+        lines.append('{}: {}'.format(role['role'], role['account_count']))
+        for user in role['users']:
+            paths = ', '.join(sorted({path['source'] for path in user['assignment_paths']}))
+            lines.append('  {} | {} | {}'.format(
+                user['ad_account'], user['entra_upn'] or '(no Entra UPN)', paths))
+    return '\n'.join(lines)
+
+
 def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=()):
     path = Path(db_path).resolve()
     if not path.is_file():
@@ -218,12 +277,16 @@ def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=
             counts['roadrecon_only_hash_matches'] = recovered
     except sqlite3.DatabaseError as exc:
         raise RoadreconError('Could not read ROADRecon SQLite data: ' + str(exc)) from exc
+    statistics = role_statistics(matches)
+    counts['role_counts'] = {entry['role']: entry['account_count'] for entry in statistics}
     output = Path('passinspector_roadrecon_{}.json'.format(prefix))
-    output.write_text(json.dumps({'summary': counts, 'matches': matches}, indent=2) + '\n',
+    output.write_text(json.dumps({'summary': counts, 'role_statistics': statistics,
+                                  'matches': matches}, indent=2) + '\n',
                       encoding='utf-8')
-    return ('ROADRecon: {privileged_cracked_accounts} cracked synced account(s) with active '
+    overview = ('ROADRecon: {privileged_cracked_accounts} cracked synced account(s) with active '
             'Entra roles, from {cracked_dcsync_accounts} cracked DCSync account(s) '
             '({roadrecon_only_hash_matches} hash match(es) recovered by ROADRecon normalization). '
             'Unresolved: {bloodhound_missing_or_ambiguous} BloodHound identity, '
             '{rid_mismatch} RID mismatch, {roadrecon_missing_or_ambiguous_synced} '
             'ROADRecon synced identity. Details: {output}').format(output=output, **counts)
+    return overview + '\n' + _format_role_statistics(statistics)

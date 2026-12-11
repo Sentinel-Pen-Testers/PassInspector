@@ -205,7 +205,14 @@ The comparison reads `roadrecon.db` without modifying it. It creates
 and SID, Entra object ID and UPN, account enabled state, active role names, and
 whether each role was assigned to the user or to a group containing the user
 directly. The normal text results also include a count and a pointer to the JSON
-report. Review the JSON summary's unresolved counts before treating zero matches
+report. They now list each active role, its unique cracked-account count, and
+the matched AD accounts and Entra UPNs with direct or group assignment paths.
+Global Administrator, Privileged Role Administrator, Privileged Authentication
+Administrator, and Application Administrator appear first, including zero counts.
+The JSON has the same breakdown under `role_statistics` and counts under
+`summary.role_counts`. A user with several roles appears under each applicable
+role, but is counted once within that role. Review the JSON summary's unresolved
+counts before treating zero matches
 as a negative finding. Keep the report with the same protections as the cracked
 password input; generated JSON reports are ignored by Git.
 

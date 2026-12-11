@@ -142,7 +142,33 @@ class RoadreconTests(unittest.TestCase):
                     os.chdir(old)
             report = json.loads(output.read_text(encoding='utf-8'))
             self.assertIn('1 cracked', summary)
+            self.assertIn('Global Administrator: 1', summary)
+            self.assertIn('corp.example\\alice | different.upn@example.com', summary)
             self.assertEqual(report['matches'][0]['ad_sid'], SID)
+            self.assertEqual(report['summary']['role_counts']['Global Administrator'], 1)
+            self.assertEqual(report['role_statistics'][0]['users'][0]['ad_account'],
+                             'corp.example\\alice')
+
+    def test_role_statistics_deduplicate_user_per_role_and_keep_paths(self):
+        matches = [
+            {'entra_object_id': 'entra-1', 'ad_account': 'CORP\\alice',
+             'entra_upn': 'alice@example.com', 'roles': [
+                 {'name': 'Company Administrator', 'source': 'direct directory role', 'scope': None},
+                 {'name': 'global administrator', 'source': 'direct role assignment', 'scope': '["/"]'},
+                 {'name': 'Application Administrator', 'source': 'group directory role', 'scope': None},
+             ]},
+            {'entra_object_id': 'entra-2', 'ad_account': 'CORP\\bob',
+             'entra_upn': 'bob@example.com', 'roles': [
+                 {'name': 'Global Administrator', 'source': 'direct directory role', 'scope': None},
+             ]},
+        ]
+        statistics = roadrecon.role_statistics(matches)
+        self.assertEqual([entry['role'] for entry in statistics[:4]],
+                         list(roadrecon.PRIORITY_ROLES))
+        self.assertEqual(statistics[0]['account_count'], 2)
+        self.assertEqual(len(statistics[0]['users'][0]['assignment_paths']), 2)
+        self.assertEqual(statistics[1]['account_count'], 0)
+        self.assertEqual(statistics[3]['account_count'], 1)
 
     def test_analyze_rejects_zero_cracked_dcsync_accounts(self):
         with tempfile.TemporaryDirectory() as directory:
