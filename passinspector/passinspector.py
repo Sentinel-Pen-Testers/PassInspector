@@ -133,7 +133,7 @@ def main():
                        result_enabled_longest_passwords, result_all_shortest_passwords, result_all_longest_passwords,
                        result_custom_search, results_admin_pass_reuse, result_lm_hash_users, result_cred_stuffing,
                        stats_to_write_to_file)
-    export_xlsx.write_xlsx(pi_data.file_prefix, user_database)
+    export_xlsx.write_xlsx(pi_data.file_prefix, user_database, pi_data.threads)
     print("Done!")
 
 
@@ -1143,14 +1143,17 @@ def split_username(raw_username):
 
 def filter_cleartext(dcsync_lines):
     cleartext_creds = []
-    for line in dcsync_lines[:]:
+    other_lines = []
+    for line in dcsync_lines:
         if "CLEARTEXT" in line:
-            dcsync_lines.remove(line)
-            line = line.split(":")
-            domain, username = split_username(line[0])
-            cleartext_creds.append({"Domain": domain, "Username": username, "Password": line[2]})
+            fields = line.split(":")
+            domain, username = split_username(fields[0])
+            cleartext_creds.append({"Domain": domain, "Username": username, "Password": fields[2]})
+        else:
+            other_lines.append(line)
 
     if cleartext_creds:
+        dcsync_lines[:] = other_lines
         print(f"Cleartext Credentials Found: {len(cleartext_creds)}")
     return dcsync_lines, cleartext_creds
 
@@ -1192,12 +1195,17 @@ def calc_duplicate_password_identifier(user_database, threads=4):
 
 
 def add_cleartext_creds(user_database, cleartext_creds):
-    for clear_cred in cleartext_creds:
-        for user in user_database:
-            if user.domain == clear_cred['Domain'] and user.username == clear_cred['Username']:
-                if user.password == "":  # Only overwrite the password if it doesn't exist
-                    user.password = clear_cred['Password']
-                    # We don't mark the password as cracked since it comes from the clear text file
+    passwords_by_account = {}
+    for credential in cleartext_creds:
+        password = credential["Password"]
+        if password != "":
+            account = (credential["Domain"], credential["Username"])
+            passwords_by_account.setdefault(account, password)
+
+    for user in user_database:
+        if user.password == "":
+            # Cleartext input supplies a password without marking the hash as cracked.
+            user.password = passwords_by_account.get((user.domain, user.username), "")
     return user_database
 
 

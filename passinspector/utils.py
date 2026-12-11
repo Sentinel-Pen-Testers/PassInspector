@@ -2,6 +2,7 @@ import argparse
 import json
 import re
 from datetime import datetime
+from passinspector.export_xlsx import default_thread_count
 from passinspector.pass_inspector_args import PassInspectorArgs
 from rich.console import Console
 from rich.panel import Panel
@@ -203,9 +204,9 @@ def gather_arguments():
     parser.add_argument('-su', '--spray-users', help='(OPTIONAL) Match cracked users to list of usernames '
                                                      'that will be sprayed.')
 
-    parser.add_argument('-t', '--threads', type=int, default=1,
-                        help='(OPTIONAL) Accepted for compatibility (default: %(default)s). '
-                             'Local statistics run without worker threads.')
+    parser.add_argument('-t', '--threads', type=int, default=default_thread_count(),
+                        help='(OPTIONAL) Workers for large Excel reports on supported free-threaded Python '
+                             'with the GIL disabled (default: %(default)s).')
 
     # Parse the command-line arguments
     args = parser.parse_args()

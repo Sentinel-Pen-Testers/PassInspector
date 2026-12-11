@@ -1,4 +1,10 @@
+from copy import copy
+from io import StringIO
+import os
+import sys
+
 import xlsxwriter
+from xlsxwriter.worksheet import Worksheet
 
 BASE_HEADERS = [
     'DOMAIN', 'USERNAME', 'LMHASH', 'NTHASH', 'PASSWORD', 'CRACKED', 'HAS_LM',
@@ -11,6 +17,53 @@ HIDE_COLUMNS = {'LMHASH', 'NTHASH'}
 CONDITIONAL_HIDE_COLUMNS = {'ENABLED', 'IS_ADMIN', 'KERBEROASTABLE', 'STUDENT',
                             'LOCAL_PASS_REPEAT', 'SPRAY_USER', 'SPRAY_PASSWORD', 'NOTABLE PASSWORD', 'EMAIL'}
 FIXED_WIDTH_COLUMNS = {'PASS_REPEAT_ACCOUNTS'}
+
+# The parallel worksheet uses private XlsxWriter methods. Use it only on versions
+# verified to produce the same worksheet and workbook parts.
+PARALLEL_XLSX_VERSIONS = {"3.2.9", "3.3.5"}
+ROW_BLOCK_SIZE = 512
+MIN_PARALLEL_ROWS = 4096
+
+
+def _supports_parallel_export():
+    is_gil_enabled = getattr(sys, "_is_gil_enabled", None)
+    return (
+        sys.version_info >= (3, 14)
+        and is_gil_enabled is not None
+        and not is_gil_enabled()
+        and xlsxwriter.__version__ in PARALLEL_XLSX_VERSIONS
+    )
+
+
+def default_thread_count():
+    if _supports_parallel_export():
+        return min(4, os.process_cpu_count() or 1)
+    return 1
+
+
+class _ParallelWorksheet(Worksheet):
+    def _serialize_rows(self, start):
+        sheet = copy(self)
+        sheet.dim_rowmin = start
+        sheet.dim_rowmax = min(start + ROW_BLOCK_SIZE - 1, self.dim_rowmax)
+        sheet.fh = StringIO()
+        Worksheet._write_rows(sheet)
+        return sheet.fh.getvalue()
+
+    def _write_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        # Assign the only two formats in header/body order before sharing cells
+        # with workers. Each worker writes its own buffer.
+        self.report_header_format._get_xf_index()
+        self.report_cell_format._get_xf_index()
+
+        # XlsxWriter calculates row spans in groups of 16. Start each block at
+        # a group boundary so its spans match those from the serial writer.
+        starts = range(0, self.dim_rowmax + 1, ROW_BLOCK_SIZE)
+        with ThreadPoolExecutor(max_workers=self.report_threads) as executor:
+            for xml in executor.map(self._serialize_rows, starts, buffersize=2 * self.report_threads):
+                self.fh.write(xml)
 
 
 def create_formats(workbook):
@@ -75,14 +128,22 @@ def prepare_data(user_database, headers):
     return data, column_widths, false_counts, total_rows
 
 
-def write_xlsx(file_date, user_database):
+def write_xlsx(file_date, user_database, threads=1):
     """Writes user data to an Excel file with formatting and hidden columns."""
     out_filename = f"passinspector_results_{file_date}.xlsx"
     print(f"Writing results in Excel format to {out_filename}")
 
     with xlsxwriter.Workbook(out_filename, {'strings_to_formulas': False}) as workbook:
-        worksheet = workbook.add_worksheet()
+        parallel = threads > 1 and len(user_database) >= MIN_PARALLEL_ROWS and _supports_parallel_export()
+        if parallel:
+            worksheet = workbook.add_worksheet(worksheet_class=_ParallelWorksheet)
+        else:
+            worksheet = workbook.add_worksheet()
         cell_format, header_format = create_formats(workbook)
+        if parallel:
+            worksheet.report_threads = min(threads, (len(user_database) // ROW_BLOCK_SIZE) + 1)
+            worksheet.report_header_format = header_format
+            worksheet.report_cell_format = cell_format
 
         worksheet.freeze_panes(1, 0)  # Freeze top row
 

@@ -110,13 +110,44 @@ class PassInspectorArgs:
             return f"neo4j://{hostname}"
 
 
+    def _discover_input_files(self):
+        searches = (
+            ("dcsync", self.dcsync_filename),
+            ("cracked", self.cracked_hash_filename),
+            ("lsass", self.local_hash_filename),
+            ("userlist", self.spray_users_filename),
+            ("passwords", self.spray_passwords_filename),
+        )
+        missing = {keyword for keyword, filename in searches if not filename}
+        found = {}
+        if not missing:
+            return found
+
+        prefix = self.file_prefix.lower()
+        for path in Path(".").rglob("*"):
+            filename = str(path)
+            normalized = filename.lower()
+            if prefix not in normalized:
+                continue
+            matches = {keyword for keyword in missing if keyword in normalized}
+            if "allcracked" in normalized:
+                matches.discard("cracked")
+            if matches and path.is_file():
+                for keyword in matches:
+                    found[keyword] = filename
+                missing.difference_update(matches)
+                if not missing:
+                    break
+        return found
+
     def get_filenames(self):
         if not self.file_prefix:
             self.file_prefix = datetime.now().strftime("%Y%m%d_%H%M%S")
             return
 
+        discovered = self._discover_input_files()
         if not self.dcsync_filename:
-            self.dcsync_filename = PassInspectorArgs.find_file([self.file_prefix, "dcsync"])
+            self.dcsync_filename = discovered.get("dcsync")
             if self.dcsync_filename:
                 print(f"No DCSync file was provided, but a DCSync file was found: {self.dcsync_filename}")
             else:
@@ -124,7 +155,7 @@ class PassInspectorArgs:
                 exit()
 
         if not self.cracked_hash_filename:
-            self.cracked_hash_filename = PassInspectorArgs.find_file([self.file_prefix, "cracked"], ['allcracked'])
+            self.cracked_hash_filename = discovered.get("cracked")
             if self.cracked_hash_filename:
                 print(f"No cracked file was provided, but a cracked file was found: {self.cracked_hash_filename}")
             else:
@@ -132,18 +163,18 @@ class PassInspectorArgs:
                 exit()
 
         if not self.local_hash_filename:
-            self.local_hash_filename = PassInspectorArgs.find_file([self.file_prefix, "lsass"])
+            self.local_hash_filename = discovered.get("lsass")
             if self.local_hash_filename:
                 print(
                     f"No list of local password hashes file was provided, but a file was found: {self.local_hash_filename}")
 
         if not self.spray_users_filename:
-            self.spray_users_filename = PassInspectorArgs.find_file([self.file_prefix, "userlist"])
+            self.spray_users_filename = discovered.get("userlist")
             if self.spray_users_filename:
                 print(f"No list of sprayable users was provided, but a file was found: {self.spray_users_filename}")
 
         if not self.spray_passwords_filename:
-            self.spray_passwords_filename = PassInspectorArgs.find_file([self.file_prefix, "passwords"])
+            self.spray_passwords_filename = discovered.get("passwords")
             if self.spray_passwords_filename:
                 print(f"No list of sprayable passwords was provided, but a file was found: {self.spray_passwords_filename}")
 

@@ -3,17 +3,22 @@ import sys
 from pathlib import Path
 from contextlib import redirect_stdout
 from io import StringIO
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "tests" / "data"
 PASSINSPECTOR = ROOT_DIR / "passinspector" / "passinspector.py"
 
+from passinspector import export_xlsx
 from passinspector.passinspector import (
+    add_cleartext_creds,
     count_pass_repeat,
     create_user_database,
+    filter_cleartext,
     perform_password_search,
     show_results,
     testNeo4jConnectivity as check_neo4j_connectivity,
@@ -37,6 +42,48 @@ class PassInspectorTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.assertEqual(result.returncode, 0, msg=result.stdout)
         self.assertIn('--roadrecon-db', result.stdout)
+
+    @unittest.skipUnless(export_xlsx.default_thread_count() > 1, "requires supported free-threaded Python")
+    def test_parallel_workbook_matches_serial_export(self):
+        user = SimpleNamespace(
+            domain="EXAMPLE", username="José", lmhash="", nthash="", password="test",
+            cracked=True, has_lm=False, blank_password=False, enabled=True, is_admin=False,
+            kerberoastable=False, student=False, local_pass_repeat=2, pass_repeat=3,
+            pass_repeat_accounts=["x" * 33_000], spray_user=False, spray_password=True,
+            notable_password=["Common Term"], email=None, job_title="",
+            description="https://example.invalid/profile", lacks_aes=True,
+        )
+        plain = SimpleNamespace(**vars(user))
+        plain.username = "plain"
+        plain.description = ""
+        plain.pass_repeat_accounts = []
+        users = [user] + [plain] * export_xlsx.MIN_PARALLEL_ROWS
+
+        workbook_type = export_xlsx.xlsxwriter.Workbook
+        worker_counts = []
+
+        class ObservedWorksheet(export_xlsx._ParallelWorksheet):
+            def _write_rows(self):
+                worker_counts.append(self.report_threads)
+                super()._write_rows()
+
+        with TemporaryDirectory() as dirname, redirect_stdout(StringIO()):
+            directory = Path(dirname)
+            def workbook_in_temp(name, options):
+                return workbook_type(directory / name, options)
+
+            with patch.object(export_xlsx.xlsxwriter, "Workbook", side_effect=workbook_in_temp), \
+                 patch.object(export_xlsx, "_ParallelWorksheet", ObservedWorksheet):
+                export_xlsx.write_xlsx("serial", users)
+                export_xlsx.write_xlsx("parallel", users, threads=4)
+
+            self.assertEqual(worker_counts, [4])
+            with ZipFile(directory / "passinspector_results_serial.xlsx") as serial, \
+                 ZipFile(directory / "passinspector_results_parallel.xlsx") as parallel:
+                self.assertEqual(serial.namelist(), parallel.namelist())
+                for part in serial.namelist():
+                    if part != "docProps/core.xml":
+                        self.assertEqual(serial.read(part), parallel.read(part), part)
 
     def test_blank_neo4j_password_skips_driver_import(self):
         args = SimpleNamespace(neo4j_password="")
@@ -89,6 +136,30 @@ class PassInspectorTests(unittest.TestCase):
             " (1 contained leetspeech). 2 of these belonged to enabled users.",
         )
         self.assertEqual(perform_password_search(users, []), ("", []))
+
+    def test_cleartext_import_preserves_input_order_and_existing_passwords(self):
+        lines = [
+            r"DOMAIN\first:0:lm:nt:::",
+            r"DOMAIN\first:CLEARTEXT:",
+            r"DOMAIN\first:CLEARTEXT:earliest",
+            r"DOMAIN\first:CLEARTEXT:later",
+            r"DOMAIN\second:CLEARTEXT:ignored",
+            r"DOMAIN\third:0:lm:nt:::",
+        ]
+        with redirect_stdout(StringIO()):
+            filtered, credentials = filter_cleartext(lines)
+        self.assertIs(filtered, lines)
+        self.assertEqual(lines, [r"DOMAIN\first:0:lm:nt:::", r"DOMAIN\third:0:lm:nt:::"])
+
+        users = [
+            SimpleNamespace(domain="DOMAIN", username="first", password="", cracked=False),
+            SimpleNamespace(domain="DOMAIN", username="first", password="", cracked=False),
+            SimpleNamespace(domain="DOMAIN", username="second", password="existing", cracked=True),
+            SimpleNamespace(domain="DOMAIN", username="third", password="", cracked=False),
+        ]
+        self.assertIs(add_cleartext_creds(users, credentials), users)
+        self.assertEqual([(user.password, user.cracked) for user in users],
+                         [("earliest", False), ("earliest", False), ("existing", True), ("", False)])
 
     def test_password_import_preserves_first_exact_match_and_password_parsing(self):
         hashes = ["hash", "HASH", "empty", "absent"]
