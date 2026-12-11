@@ -257,6 +257,8 @@ class PassInspectorTests(unittest.TestCase):
     def test_basic(self):
         result = run([])
         self.assertEqual(result.returncode, 0, msg=result.stdout)
+        self.assertIn('Calculating statistics: complete', result.stdout)
+        self.assertNotIn('?it/s', result.stdout)
 
     def test_option_variations(self):
         options = [

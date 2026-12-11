@@ -11,9 +11,16 @@ from pathlib import Path
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from tqdm import tqdm
+from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn, TimeElapsedColumn
+from tqdm import tqdm as _tqdm
 from passinspector import dehexify, stats, export_xlsx, utils, user, lm_hash_cracker, roadrecon
 from passinspector.check_for_no_aes import check_for_no_aes
+
+
+def tqdm(*args, **kwargs):
+    """Show counts and elapsed time without an unavailable iteration rate."""
+    kwargs.setdefault('bar_format', '{desc}: {percentage:3.0f}%|{bar}| {n_fmt}/{total_fmt} [{elapsed}]')
+    return _tqdm(*args, **kwargs)
 
 
 def main():
@@ -74,34 +81,41 @@ def main():
 
     lm_hash_cracker.prompt_for_hashcat_binary(user_database)
 
-    # These seven steps precede ROADRecon matching and report generation.
-    pbar = tqdm(total=7, desc="Calculating statistics", ncols=100, leave=True)
-    # Step 1: Calculate password lengths for enabled and all users
-    stat_enabled_shortest, stat_enabled_longest, result_enabled_shortest_passwords, result_enabled_longest_passwords, \
-        stat_all_shortest, stat_all_longest, result_all_shortest_passwords, result_all_longest_passwords = \
-        calculate_password_long_short(user_database)
-    pbar.update(1)
-    # Step 2: Perform password search on cracked users
-    (text_custom_search, result_custom_search) = perform_password_search(user_database, pi_data.custom_search_terms)
-    pbar.update(1)
-    # Step 3: Search for usernames used as passwords
-    for user in user_database:
-        user.check_notable_password()
-        user.check_blank_password()
-    pbar.update(1)
-    # Step 4: Inspect administrative password reuse
-    text_admin_pass_reuse, results_admin_pass_reuse = admin_password_inspection(user_database, pi_data.threads)
-    pbar.update(1)
-    # Step 5: Inspect LM hash usage
-    text_lm_hashes, result_lm_hash_users = lm_hash_inspection(user_database, pi_data.threads)
-    pbar.update(1)
-    # Step 6: Check for credential stuffing matches
-    text_cred_stuffing, result_cred_stuffing = cred_stuffing_check(pi_data.cred_stuffing_accounts, user_database)
-    pbar.update(1)
-    # Step 7: Check for spray matches
-    user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(pi_data, user_database)
-    pbar.update(1)
-    pbar.close()
+    # Keep the active stage and elapsed time visible while a step is running.
+    with Progress(SpinnerColumn(), TextColumn('{task.description}'), BarColumn(),
+                  TaskProgressColumn(), TimeElapsedColumn(), transient=False) as progress:
+        task = progress.add_task('Calculating statistics: password lengths', total=7)
+        stat_enabled_shortest, stat_enabled_longest, result_enabled_shortest_passwords, result_enabled_longest_passwords, \
+            stat_all_shortest, stat_all_longest, result_all_shortest_passwords, result_all_longest_passwords = \
+            calculate_password_long_short(user_database)
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: password search')
+        text_custom_search, result_custom_search = perform_password_search(user_database, pi_data.custom_search_terms)
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: account password checks')
+        for user in user_database:
+            user.check_notable_password()
+            user.check_blank_password()
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: admin password reuse')
+        text_admin_pass_reuse, results_admin_pass_reuse = admin_password_inspection(user_database, pi_data.threads)
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: LM hashes')
+        text_lm_hashes, result_lm_hash_users = lm_hash_inspection(user_database, pi_data.threads)
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: credential stuffing')
+        text_cred_stuffing, result_cred_stuffing = cred_stuffing_check(pi_data.cred_stuffing_accounts, user_database)
+        progress.advance(task)
+
+        progress.update(task, description='Calculating statistics: spray matches')
+        user_database, num_spray_matches, num_pass_spray_matches = check_if_spray(pi_data, user_database)
+        progress.advance(task)
+        progress.update(task, description='Calculating statistics: complete')
     roadrecon_summary = None
     roadrecon_report = None
     if pi_data.roadrecon_db:
