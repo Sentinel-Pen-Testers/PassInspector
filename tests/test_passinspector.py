@@ -24,6 +24,13 @@ def run(args):
 
 
 class PassInspectorTests(unittest.TestCase):
+    def test_direct_script_help_imports_package(self):
+        result = subprocess.run(
+            [sys.executable, str(PASSINSPECTOR), '--help'], cwd=ROOT_DIR,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout)
+        self.assertIn('--roadrecon-db', result.stdout)
+
     def test_count_pass_repeat_adds_matching_account_list(self):
         def user(domain, username, nthash):
             return SimpleNamespace(domain=domain, username=username, nthash=nthash)

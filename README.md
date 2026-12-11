@@ -26,6 +26,7 @@ PassInspector searches for the following security weaknesses:
   * Matches cracked usernames to lists of sprayed users.
 * Local Hash Matching: Checks if domain accounts reuse local account passwords (e.g., from LSASS dumps).
 * Duplicate Password Identification: Assigns a unique identifier for each password to detect reuse without exposing plaintext passwords.
+* ROADRecon Role Correlation: Optionally identifies cracked DCSync accounts that are still synchronized to Entra ID and have an active directory role assignment.
 * HEX Password Correction: Automatically fixes any HEX-formatted passwords.
 * LM Hash Detection: Identifies if LM hashes are stored for any accounts.
 
@@ -167,10 +168,55 @@ Parameter | Description
 -nu, --neo4j-username | (Optional) Neo4j username (default: neo4j).
 -np, --neo4j-password | (Optional) Neo4j password (required for automatic queries).
 -p, --passwords	(Optional) | File containing cracked passwords from Hashtopolis (NTHASH:PASSWORD).
+--roadrecon-db | (Optional) Path to an already gathered ROADRecon SQLite database. Requires reachable BloodHound Neo4j data with AD user SIDs.
 -ph, --prepare-hashes | (Optional) Prepare hashes for Hashtopolis by outputting unique NT hashes, removing accounts with cleartext passwords.
 -s, --students | (Optional) File containing students (DOMAIN\USERNAME or USERNAME). BloodHound JSON files are also accepted.
 -sp, --spray-passwords | (Optional) File containing password spray lists to match against cracked passwords.
 -su, --spray-users | (Optional) File containing usernames that were sprayed to match against cracked users.
+
+## ROADRecon correlation and local verification
+
+Run this after collecting ROADRecon data and importing the corresponding AD data into BloodHound Neo4j:
+
+```bash
+python -m unittest tests.test_roadrecon -v
+python passinspector/passinspector.py -d dcsync.txt -p cracked.txt \
+  --roadrecon-db roadrecon.db -nh localhost -nu neo4j -np 'YOUR_NEO4J_PASSWORD' \
+  -fp local_check
+```
+
+From PowerShell in the repository root, with the virtual environment active:
+
+```powershell
+python .\passinspector\passinspector.py -d .\dcsync.txt -p .\cracked.txt --roadrecon-db .\roadrecon.db -nh localhost -nu neo4j -np 'YOUR_NEO4J_PASSWORD' -fp local_check
+```
+
+The comparison reads `roadrecon.db` without modifying it. It creates
+`passinspector_roadrecon_local_check.json`, with the cracked password, AD account
+and SID, Entra object ID and UPN, account enabled state, active role names, and
+whether each role was assigned to the user or to a group containing the user
+directly. The normal text results also include a count and a pointer to the JSON
+report. Review the JSON summary's unresolved counts before treating zero matches
+as a negative finding. Keep the report with the same protections as the cracked
+password input; generated JSON reports are ignored by Git.
+
+To avoid name-based false matches, the comparison requires the DCSync domain and
+username to identify exactly one BloodHound user, verifies that user's SID ends
+with the DCSync RID, and requires the same SID on a ROADRecon user with
+`dirSyncEnabled = true`. If DCSync uses a NetBIOS name and BloodHound uses a DNS
+domain, resolve the domain difference using PassInspector's domain prompt or
+normalize a copy of the DCSync input first. Cloud-only accounts, uncracked
+passwords, disabled roles, implicit User/Guest roles, and merely eligible PIM
+assignments are excluded. Nested group membership is excluded because it does
+not confer Entra directory roles. Scoped role assignments retain their
+`resourceScopes` value in the JSON. This checks Entra directory roles, not Azure
+resource RBAC roles or application roles.
+
+The local unit test uses synthetic accounts and a synthetic ROADRecon database.
+For a customer-data check, verify one known synchronized role holder and one
+known non-holder in the JSON, then inspect any unresolved counts. A recent
+ROADRecon database and a BloodHound import from the same AD environment are
+needed for meaningful results.
 
 ## Errors
 

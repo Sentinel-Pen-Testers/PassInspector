@@ -38,6 +38,7 @@ class PassInspectorArgs:
                        "RETURN tolower(u.domain) + '\\\\' + tolower(u.samaccountname) AS user"
         }
         self.cracked_hash_filename = args.passwords
+        self.roadrecon_db = args.roadrecon_db
         self.prepare_hashes_mode = args.prepare_hashes
         self.students_filename = args.students
         self.spray_users_filename = args.spray_users

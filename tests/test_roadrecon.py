@@ -1,0 +1,149 @@
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from passinspector import roadrecon
+
+
+SCHEMA = """
+CREATE TABLE Users (objectId TEXT, userPrincipalName TEXT,
+    onPremisesSecurityIdentifier TEXT, dirSyncEnabled INTEGER, accountEnabled INTEGER);
+CREATE TABLE DirectoryRoles (objectId TEXT, displayName TEXT, roleDisabled INTEGER,
+    roleTemplateId TEXT);
+CREATE TABLE RoleDefinitions (objectId TEXT, displayName TEXT, isEnabled INTEGER,
+    templateId TEXT);
+CREATE TABLE RoleAssignments (principalId TEXT, roleDefinitionId TEXT, resourceScopes TEXT);
+CREATE TABLE lnk_role_member_user (DirectoryRole TEXT, User TEXT);
+CREATE TABLE lnk_role_member_group (DirectoryRole TEXT, "Group" TEXT);
+CREATE TABLE lnk_group_member_user ("Group" TEXT, User TEXT);
+CREATE TABLE lnk_group_member_group ("Group" TEXT, childGroup TEXT);
+"""
+SID = 'S-1-5-21-100-200-300-1101'
+
+
+def ad_user(name='alice', domain='corp.example', rid='1101', cracked=True):
+    return SimpleNamespace(username=name, domain=domain, rid=rid,
+                           cracked=cracked, password='CrackedPassword!')
+
+
+class RoadreconTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.db.executescript(SCHEMA)
+        self.db.execute('INSERT INTO Users VALUES (?,?,?,?,?)',
+                        ('entra-1', 'different.upn@example.com', SID, 1, 1))
+        self.identities = {('corp.example', 'alice'): {SID}}
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_direct_role_and_assignment_use_sid_even_when_upn_differs(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)', ('role-1', 'entra-1'))
+        self.db.execute('INSERT INTO RoleDefinitions VALUES (?,?,?,?)',
+                        ('definition-1', 'Custom Administrator', 1, None))
+        self.db.execute('INSERT INTO RoleAssignments VALUES (?,?,?)',
+                        ('entra-1', 'definition-1', '["/"]'))
+        matches, counts = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(counts['privileged_cracked_accounts'], 1)
+        self.assertEqual(matches[0]['entra_upn'], 'different.upn@example.com')
+        self.assertEqual(matches[0]['password'], 'CrackedPassword!')
+        self.assertEqual({role['name'] for role in matches[0]['roles']},
+                         {'Global Administrator', 'Custom Administrator'})
+
+    def test_bloodhound_sid_query_uses_cracked_sam_names(self):
+        session = MagicMock()
+        session.run.return_value = [
+            {'domain': 'CORP.EXAMPLE', 'sam': 'Alice', 'sid': SID.lower()}]
+        driver = MagicMock()
+        driver.__enter__.return_value = driver
+        driver.session.return_value.__enter__.return_value = session
+        graph = SimpleNamespace(driver=MagicMock(return_value=driver))
+        with patch.dict(sys.modules, {'neo4j': SimpleNamespace(GraphDatabase=graph)}):
+            identities = roadrecon._bloodhound_sids(
+                [ad_user(), ad_user()], 'bolt://localhost', 'neo4j', 'pw')
+        self.assertEqual(identities[('corp.example', 'alice')], {SID})
+        self.assertEqual(session.run.call_args.kwargs['names'], ['alice'])
+
+    def test_direct_group_role_but_not_nested_membership(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Privileged Role Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_group_member_user VALUES (?,?)', ('group-child', 'entra-1'))
+        self.db.execute('INSERT INTO lnk_group_member_group VALUES (?,?)', ('group-parent', 'group-child'))
+        self.db.execute('INSERT INTO lnk_role_member_group VALUES (?,?)', ('role-1', 'group-parent'))
+        matches, _ = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches, [])
+        self.db.execute('INSERT INTO lnk_group_member_user VALUES (?,?)', ('group-parent', 'entra-1'))
+        matches, _ = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches[0]['roles'][0]['source'], 'group directory role')
+
+    def test_no_false_match_for_missing_or_mismatched_identity(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)', ('role-1', 'entra-1'))
+        cases = [
+            (ad_user(domain='other.example'), self.identities),
+            (ad_user(rid='1102'), self.identities),
+            (ad_user(cracked=False), self.identities),
+            (ad_user(), {('corp.example', 'alice'): {SID, 'S-1-5-21-9-9-9-1101'}}),
+        ]
+        for user, identities in cases:
+            with self.subTest(user=user, identities=identities):
+                matches, _ = roadrecon.compare(self.db, [user], identities)
+                self.assertEqual(matches, [])
+
+    def test_cloud_only_and_disabled_role_are_excluded(self):
+        self.db.execute('UPDATE Users SET dirSyncEnabled = 0')
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 1, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)', ('role-1', 'entra-1'))
+        matches, counts = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches, [])
+        self.assertEqual(counts['roadrecon_missing_or_ambiguous_synced'], 1)
+        self.db.execute('UPDATE Users SET dirSyncEnabled = 1')
+        matches, counts = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches, [])
+        self.assertEqual(counts['synced_without_active_role'], 1)
+
+    def test_implicit_user_role_is_not_privileged(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('default-role', 'User', 0, 'a0b1b346-4d3e-4e8b-98f8-753987be4970'))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)',
+                        ('default-role', 'entra-1'))
+        matches, counts = roadrecon.compare(self.db, [ad_user()], self.identities)
+        self.assertEqual(matches, [])
+        self.assertEqual(counts['synced_without_active_role'], 1)
+
+    def test_analyze_writes_local_json_report(self):
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)', ('role-1', 'entra-1'))
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / 'roadrecon.db'
+            output = Path(directory) / 'passinspector_roadrecon_sample.json'
+            disk = sqlite3.connect(db_path)
+            self.db.commit()
+            self.db.backup(disk)
+            disk.close()
+            with patch.object(roadrecon, '_bloodhound_sids', return_value=self.identities):
+                # Exercise the real SQLite path and compare; write within the temp directory.
+                old = Path.cwd()
+                import os
+                try:
+                    os.chdir(directory)
+                    summary = roadrecon.analyze(db_path, [ad_user()], 'bolt://localhost', 'neo4j', 'pw', 'sample')
+                finally:
+                    os.chdir(old)
+            report = json.loads(output.read_text(encoding='utf-8'))
+            self.assertIn('1 cracked', summary)
+            self.assertEqual(report['matches'][0]['ad_sid'], SID)
+
+
+if __name__ == '__main__':
+    unittest.main()

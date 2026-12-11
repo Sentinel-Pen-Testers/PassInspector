@@ -175,6 +175,9 @@ def gather_arguments():
     parser.add_argument('-p', '--passwords', help='(REQUIRED) A file containing all of the cracked '
                                                   'passwords from Hashtopolis in the form of NTHASH:PASSWORD')
 
+    parser.add_argument('--roadrecon-db', help='(OPTIONAL) ROADRecon SQLite database (roadrecon.db). '
+                        'Requires accessible BloodHound Neo4j data to match AD SIDs exactly.')
+
     parser.add_argument('-ph', '--prepare-hashes',
                         action="store_true",
                         help='(OPTIONAL) Prepare hashes for cracking on Hashtopolis. A list of unique NT hashes will be'

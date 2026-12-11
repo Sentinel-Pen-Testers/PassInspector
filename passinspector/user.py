@@ -4,9 +4,10 @@ class User:
     def __init__(self, domain, username, lmhash, nthash, password, cracked, has_lm,
                  blank_password, enabled, is_admin, kerberoastable, student, local_pass_repeat, pass_repeat,
                  pass_repeat_accounts=None, email=None, job_title=None, description=None, spray_user=False,
-                 spray_password=False):
+                 spray_password=False, rid=None):
         self.domain = domain
         self.username = username
+        self.rid = rid
         self.lmhash = lmhash
         self.nthash = nthash
         self.password = password

@@ -2,6 +2,7 @@
 *-NT_Hashes.txt
 passinspector_allcracked_*.txt
 passinspector_results_*.txt
+passinspector_roadrecon_*.json
 passinspector_dehashed_results.txt
 *.xlsx
 files/*

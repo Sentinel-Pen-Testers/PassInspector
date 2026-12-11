@@ -1,12 +1,20 @@
 #!/usr/bin/env python
+import sys
+from pathlib import Path
+
+# Direct execution places this file's directory first on sys.path, where
+# passinspector.py shadows the passinspector package. Add the repository root
+# before importing package modules.
+if __name__ == '__main__' and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from neo4j import GraphDatabase
 import json
 import os
 import re
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from tqdm import tqdm
-from passinspector import dehexify, stats, export_xlsx, utils, user, lm_hash_cracker
+from passinspector import dehexify, stats, export_xlsx, utils, user, lm_hash_cracker, roadrecon
 from passinspector.check_for_no_aes import check_for_no_aes
 
 
@@ -23,7 +31,10 @@ def main():
         prepare_hashes(pi_data)
 
     # Test Neo4j connectivity, and if it fails, set the password to blank so the script doesn't try to connect later
-    pi_data, _ = testNeo4jConnectivity(pi_data)
+    pi_data, neo4j_available = testNeo4jConnectivity(pi_data)
+    if pi_data.roadrecon_db and not neo4j_available:
+        print('ERROR: --roadrecon-db requires an accessible BloodHound Neo4j instance for AD SID matching.')
+        return 1
 
     pi_data.get_filenames()
 
@@ -59,6 +70,18 @@ def main():
         user_database = parse_students(user_database, pi_data.students_filename)
     if pi_data.local_hash_filename:
         user_database = parse_local_hashes(user_database, pi_data.local_hash_filename)
+
+    roadrecon_summary = None
+    if pi_data.roadrecon_db:
+        try:
+            roadrecon_summary = roadrecon.analyze(
+                pi_data.roadrecon_db, user_database, pi_data.neo4j_url,
+                pi_data.neo4j_username, pi_data.neo4j_password,
+                pi_data.file_prefix)
+        except (OSError, ValueError, roadrecon.RoadreconError) as exc:
+            print(f'ERROR: ROADRecon comparison failed: {exc}')
+            return 1
+        print(roadrecon_summary)
 
     lm_hash_cracker.prompt_for_hashcat_binary(user_database)
 
@@ -104,6 +127,8 @@ def main():
                                  text_custom_search, text_admin_pass_reuse, text_lm_hashes,
                                  text_cred_stuffing, num_spray_matches,
                                  num_pass_spray_matches, user_database)
+    if roadrecon_summary:
+        printed_stats += '\n' + roadrecon_summary + '\n'
     # The following will return a list of lines to write to the log file
     stats_to_write_to_file = stats.print_statistics(user_database, pi_data.output_filename)
 
@@ -277,7 +302,7 @@ def check_domains(pi_data, dcsync_file_lines):
     if unique_domains_dcsync:
         neo4j_status = False
         if pi_data.neo4j_password:
-            neo4j_status = testNeo4jConnectivity(pi_data)
+            _, neo4j_status = testNeo4jConnectivity(pi_data)
 
         for unique_domain in tqdm(unique_domains_dcsync, desc="Resolving unique DCSync domains", ncols=80):
             no_match_text = "imported data"
@@ -549,6 +574,7 @@ def create_user_database(dcsync_file_lines, cleartext_creds, password_file_lines
             user.User(
                 domain=domain,
                 username=username,
+                rid=rid,
                 lmhash=lmhash,
                 nthash=nthash,
                 password=password,
@@ -1593,4 +1619,4 @@ def count_local_hash(user_database):
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main() or 0)
