@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from passinspector import roadrecon
+from passinspector.passinspector import create_user_database
 
 
 SCHEMA = """
@@ -148,6 +149,24 @@ class RoadreconTests(unittest.TestCase):
             self.assertEqual(report['summary']['role_counts']['Global Administrator'], 1)
             self.assertEqual(report['role_statistics'][0]['users'][0]['ad_account'],
                              'corp.example\\alice')
+
+    def test_optimized_dcsync_import_feeds_role_comparison(self):
+        nt_hash = 'abcdef0123456789abcdef0123456789'
+        dcsync = [
+            'corp.example\\alice:1101:aad3b435b51404eeaad3b435b51404ee:'
+            + nt_hash + ':::'
+        ]
+        users = create_user_database(dcsync, [], [nt_hash + ':CrackedPassword!'])
+        self.assertEqual(users[0].rid, '1101')
+        self.assertTrue(users[0].cracked)
+        self.db.execute('INSERT INTO DirectoryRoles VALUES (?,?,?,?)',
+                        ('role-1', 'Global Administrator', 0, None))
+        self.db.execute('INSERT INTO lnk_role_member_user VALUES (?,?)',
+                        ('role-1', 'entra-1'))
+
+        matches, counts = roadrecon.compare(self.db, users, self.identities)
+        self.assertEqual(counts['privileged_cracked_accounts'], 1)
+        self.assertEqual(matches[0]['password'], 'CrackedPassword!')
 
     def test_role_statistics_deduplicate_user_per_role_and_keep_paths(self):
         matches = [
