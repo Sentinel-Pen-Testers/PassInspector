@@ -177,10 +177,13 @@ class RoadreconTests(unittest.TestCase):
                 import os
                 try:
                     os.chdir(directory)
-                    summary = roadrecon.analyze(db_path, [ad_user()], 'bolt://localhost', 'neo4j', 'pw', 'sample')
+                    summary, returned_report = roadrecon.analyze(
+                        db_path, [ad_user()], 'bolt://localhost', 'neo4j', 'pw',
+                        'sample', return_report=True)
                 finally:
                     os.chdir(old)
             report = json.loads(output.read_text(encoding='utf-8'))
+            self.assertEqual(returned_report, report)
             self.assertIn('1 cracked', summary)
             self.assertIn('Global Administrator: 1', summary)
             self.assertIn('corp.example\\alice | different.upn@example.com', summary)
@@ -188,6 +191,8 @@ class RoadreconTests(unittest.TestCase):
             self.assertEqual(report['summary']['role_counts']['Global Administrator'], 1)
             self.assertEqual(report['role_statistics'][0]['users'][0]['ad_account'],
                              'corp.example\\alice')
+            self.assertEqual(roadrecon.roles_by_ad_account(returned_report['matches']),
+                             {('corp.example\\alice', 1101): 'Global Administrator'})
 
     def test_optimized_dcsync_import_feeds_role_comparison(self):
         nt_hash = 'abcdef0123456789abcdef0123456789'
@@ -227,6 +232,19 @@ class RoadreconTests(unittest.TestCase):
         self.assertEqual(len(statistics[0]['users'][0]['assignment_paths']), 2)
         self.assertEqual(statistics[1]['account_count'], 0)
         self.assertEqual(statistics[3]['account_count'], 1)
+
+    def test_excel_role_names_are_canonical_and_deduplicated(self):
+        matches = [{
+            'ad_account': 'CORP\\alice', 'ad_sid': SID,
+            'roles': [
+                {'name': 'Company Administrator'},
+                {'name': 'global administrator'},
+                {'name': 'Application Administrator'},
+            ],
+        }]
+        self.assertEqual(roadrecon.roles_by_ad_account(matches), {
+            ('corp\\alice', 1101): 'Global Administrator; Application Administrator',
+        })
 
     def test_analyze_rejects_zero_cracked_dcsync_accounts(self):
         with tempfile.TemporaryDirectory() as directory:

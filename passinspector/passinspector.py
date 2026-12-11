@@ -103,17 +103,18 @@ def main():
     pbar.update(1)
     pbar.close()
     roadrecon_summary = None
+    roadrecon_report = None
     if pi_data.roadrecon_db:
         print("ROADRecon: matching cracked accounts to BloodHound and Entra roles...", flush=True)
         try:
-            roadrecon_summary = roadrecon.analyze(
+            roadrecon_summary, roadrecon_report = roadrecon.analyze(
                 pi_data.roadrecon_db, user_database, pi_data.neo4j_url,
                 pi_data.neo4j_username, pi_data.neo4j_password,
-                pi_data.file_prefix, cracked_hash_lines=password_file_lines)
+                pi_data.file_prefix, cracked_hash_lines=password_file_lines,
+                return_report=True)
         except (OSError, ValueError, roadrecon.RoadreconError) as exc:
             print(f'ERROR: ROADRecon comparison failed: {exc}')
             return 1
-        print(roadrecon_summary)
     print("Counting password repeats...", flush=True)
     user_database = count_pass_repeat(user_database, pi_data.threads)
     if pi_data.duplicate_pass_identifier:
@@ -126,8 +127,10 @@ def main():
     printed_stats = show_results(stat_enabled_shortest, stat_enabled_longest, stat_all_shortest, stat_all_longest,
                                  text_custom_search, text_admin_pass_reuse, text_lm_hashes,
                                  text_cred_stuffing, num_spray_matches,
-                                 num_pass_spray_matches, user_database)
+                                 num_pass_spray_matches, user_database,
+                                 roadrecon_counts=roadrecon_report['summary'] if roadrecon_report else None)
     if roadrecon_summary:
+        print(roadrecon_summary)
         printed_stats += '\n' + roadrecon_summary + '\n'
     # The following will return a list of lines to write to the log file
     stats_to_write_to_file = stats.print_statistics(user_database, pi_data.output_filename)
@@ -137,7 +140,10 @@ def main():
                        result_enabled_longest_passwords, result_all_shortest_passwords, result_all_longest_passwords,
                        result_custom_search, results_admin_pass_reuse, result_lm_hash_users, result_cred_stuffing,
                        stats_to_write_to_file)
-    export_xlsx.write_xlsx(pi_data.file_prefix, user_database, pi_data.threads)
+    privileged_roles = (roadrecon.roles_by_ad_account(roadrecon_report['matches'])
+                        if roadrecon_report else None)
+    export_xlsx.write_xlsx(pi_data.file_prefix, user_database, pi_data.threads,
+                           privileged_roles=privileged_roles)
     print("Done!")
 
 
@@ -919,7 +925,7 @@ def calculate_cracked(user_database):
 
 def show_results(stat_enabled_shortest, stat_enabled_longest, stat_all_shortest, stat_all_longest,
                  text_custom_search, text_admin_pass_reuse, text_lm_hashes, text_cred_stuffing,
-                 stat_spray_matches, stat_spray_pass_matches, user_database):
+                 stat_spray_matches, stat_spray_pass_matches, user_database, roadrecon_counts=None):
     da_cracked, da_total = calc_da_cracked(user_database)
     stat_total_uniq, uniq_cracked_percent, stat_cracked_uniq = calculate_unique_hashes(user_database)
     avg_pass_len, student_avg_pass_len, enabled_avg_pass_len = average_pass_length(user_database)
@@ -951,6 +957,16 @@ def show_results(stat_enabled_shortest, stat_enabled_longest, stat_all_shortest,
     if da_total > 0:
         results_text += utils.print_and_log(
             f"DA accounts cracked: {da_cracked}/{da_total} ({((da_cracked / da_total) * 100):.2f}%)", results_text)
+    if roadrecon_counts is not None:
+        results_text += utils.print_and_log(
+            'Cracked synced accounts with active Entra roles: '
+            f"{roadrecon_counts['privileged_cracked_accounts']}/"
+            f"{roadrecon_counts['cracked_dcsync_accounts']}", results_text)
+        role_counts = roadrecon_counts['role_counts']
+        for role_name in roadrecon.PRIORITY_ROLES:
+            results_text += utils.print_and_log(
+                f'Cracked synced accounts in {role_name} role: {role_counts.get(role_name, 0)}',
+                results_text)
     results_text += utils.print_and_log(f"Average employee password length: {avg_pass_len}", results_text)
     results_text += utils.print_and_log(f"Average enabled employee password length: {enabled_avg_pass_len}",
                                         results_text)

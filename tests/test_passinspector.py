@@ -43,10 +43,10 @@ class PassInspectorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stdout)
         self.assertIn('--roadrecon-db', result.stdout)
 
-    @unittest.skipUnless(export_xlsx.default_thread_count() > 1, "requires supported free-threaded Python")
+    @unittest.skipUnless(export_xlsx._supports_parallel_export(), "requires supported XlsxWriter")
     def test_parallel_workbook_matches_serial_export(self):
         user = SimpleNamespace(
-            domain="EXAMPLE", username="José", lmhash="", nthash="", password="test",
+            domain="EXAMPLE", username="José", rid="1101", lmhash="", nthash="", password="test",
             cracked=True, has_lm=False, blank_password=False, enabled=True, is_admin=False,
             kerberoastable=False, student=False, local_pass_repeat=2, pass_repeat=3,
             pass_repeat_accounts=["x" * 33_000], spray_user=False, spray_password=True,
@@ -55,9 +55,11 @@ class PassInspectorTests(unittest.TestCase):
         )
         plain = SimpleNamespace(**vars(user))
         plain.username = "plain"
+        plain.rid = "1102"
         plain.description = ""
         plain.pass_repeat_accounts = []
         users = [user] + [plain] * export_xlsx.MIN_PARALLEL_ROWS
+        privileged_roles = {('example\\josé', 1101): 'Global Administrator'}
 
         workbook_type = export_xlsx.xlsxwriter.Workbook
         worker_counts = []
@@ -74,8 +76,9 @@ class PassInspectorTests(unittest.TestCase):
 
             with patch.object(export_xlsx.xlsxwriter, "Workbook", side_effect=workbook_in_temp), \
                  patch.object(export_xlsx, "_ParallelWorksheet", ObservedWorksheet):
-                export_xlsx.write_xlsx("serial", users)
-                export_xlsx.write_xlsx("parallel", users, threads=4)
+                export_xlsx.write_xlsx("serial", users, privileged_roles=privileged_roles)
+                export_xlsx.write_xlsx("parallel", users, threads=4,
+                                       privileged_roles=privileged_roles)
 
             self.assertEqual(worker_counts, [4])
             with ZipFile(directory / "passinspector_results_serial.xlsx") as serial, \
@@ -92,6 +95,33 @@ class PassInspectorTests(unittest.TestCase):
 
         self.assertIs(returned_args, args)
         self.assertFalse(connected)
+
+    def test_excel_privileged_roles_match_account_and_rid(self):
+        lm_hash = 'aad3b435b51404eeaad3b435b51404ee'
+        hashes = ['a' * 32, 'b' * 32]
+        dcsync = [f'EXAMPLE\\alice:{rid}:{lm_hash}:{nt_hash}:::'
+                  for rid, nt_hash in zip(('1101', '1102'), hashes)]
+        users = create_user_database(dcsync, [], [f'{nt_hash}:Synthetic!'
+                                                  for nt_hash in hashes])
+        privileged_roles = {('example\\alice', 1101):
+                            'Global Administrator; Application Administrator'}
+        headers = export_xlsx.get_headers(users, include_privileged_roles=True)
+        data, _, _, _ = export_xlsx.prepare_data(users, headers, privileged_roles)
+        role_column = headers.index('PRIVILEGED_ENTRA_ROLES')
+        self.assertNotIn('PRIVILEGED_ENTRA_ROLES', export_xlsx.get_headers(users))
+        self.assertEqual([row[role_column] for row in data],
+                         ['Global Administrator; Application Administrator', ''])
+
+        workbook_type = export_xlsx.xlsxwriter.Workbook
+        with TemporaryDirectory() as dirname, redirect_stdout(StringIO()):
+            directory = Path(dirname)
+            with patch.object(export_xlsx.xlsxwriter, 'Workbook',
+                              side_effect=lambda name, options: workbook_type(directory / name, options)):
+                export_xlsx.write_xlsx('roles', users, privileged_roles=privileged_roles)
+            with ZipFile(directory / 'passinspector_results_roles.xlsx') as workbook:
+                strings = workbook.read('xl/sharedStrings.xml')
+        self.assertIn(b'PRIVILEGED_ENTRA_ROLES', strings)
+        self.assertIn(b'Global Administrator; Application Administrator', strings)
 
     def test_count_pass_repeat_adds_matching_account_list(self):
         def user(domain, username, nthash):
@@ -199,6 +229,30 @@ class PassInspectorTests(unittest.TestCase):
 
         self.assertIn("Enabled accounts lacking AES hashes: 1", results)
         self.assertNotIn("Accounts lacking AES hashes:", results)
+
+    def test_results_include_roadrecon_role_counts(self):
+        user = SimpleNamespace(
+            domain='EXAMPLE', username='alice', nthash='a' * 32,
+            password='Synthetic!', cracked=True, student=False, enabled=True,
+            is_admin=False, local_pass_repeat=0, lacks_aes=False)
+        counts = {
+            'privileged_cracked_accounts': 1,
+            'cracked_dcsync_accounts': 2,
+            'role_counts': {'Global Administrator': 1,
+                            'Application Administrator': 1},
+        }
+        output = StringIO()
+        with redirect_stdout(output):
+            results = show_results(10, 10, 10, 10, '', '', '', '',
+                                   123456, 123456, [user], roadrecon_counts=counts)
+        for line in (
+                'Cracked synced accounts with active Entra roles: 1/2',
+                'Cracked synced accounts in Global Administrator role: 1',
+                'Cracked synced accounts in Privileged Role Administrator role: 0',
+                'Cracked synced accounts in Privileged Authentication Administrator role: 0',
+                'Cracked synced accounts in Application Administrator role: 1'):
+            self.assertIn(line, results)
+            self.assertIn(line, output.getvalue())
 
     def test_basic(self):
         result = run([])

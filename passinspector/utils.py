@@ -205,8 +205,8 @@ def gather_arguments():
                                                      'that will be sprayed.')
 
     parser.add_argument('-t', '--threads', type=int, default=default_thread_count(),
-                        help='(OPTIONAL) Workers for large Excel reports on supported free-threaded Python '
-                             'with the GIL disabled (default: %(default)s).')
+                        help='(OPTIONAL) Workers for Excel reports with at least 4,096 accounts '
+                             'on supported XlsxWriter versions (default: %(default)s).')
 
     # Parse the command-line arguments
     args = parser.parse_args()

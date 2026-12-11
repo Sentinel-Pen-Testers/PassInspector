@@ -325,6 +325,26 @@ def role_statistics(matches):
     ]
 
 
+def roles_by_ad_account(matches):
+    """Map confirmed AD account and RID pairs to their Entra role names."""
+    names_by_account = defaultdict(dict)
+    for match in matches:
+        sid_rid = match['ad_sid'].rsplit('-', 1)[-1]
+        key = (match['ad_account'].casefold(), int(sid_rid))
+        for role in match['roles']:
+            reported = role['name'].strip()
+            folded = reported.casefold()
+            name = ROLE_ALIASES.get(folded, ROLE_CANONICAL.get(folded, reported))
+            names_by_account[key].setdefault(name.casefold(), name)
+
+    priority = {name: index for index, name in enumerate(PRIORITY_ROLES)}
+    return {
+        key: '; '.join(sorted(names.values(),
+                              key=lambda name: (priority.get(name, len(priority)), name.casefold())))
+        for key, names in names_by_account.items()
+    }
+
+
 def _format_role_statistics(statistics):
     lines = ['ROADRecon active role statistics (unique cracked synced accounts):']
     for role in statistics:
@@ -336,7 +356,8 @@ def _format_role_statistics(statistics):
     return '\n'.join(lines)
 
 
-def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=()):
+def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=(),
+            return_report=False):
     path = Path(db_path).resolve()
     if not path.is_file():
         raise RoadreconError('ROADRecon database not found: ' + str(path))
@@ -357,8 +378,8 @@ def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=
     statistics = role_statistics(matches)
     counts['role_counts'] = {entry['role']: entry['account_count'] for entry in statistics}
     output = Path('passinspector_roadrecon_{}.json'.format(prefix))
-    output.write_text(json.dumps({'summary': counts, 'role_statistics': statistics,
-                                  'matches': matches}, indent=2) + '\n',
+    report = {'summary': counts, 'role_statistics': statistics, 'matches': matches}
+    output.write_text(json.dumps(report, indent=2) + '\n',
                       encoding='utf-8')
     overview = ('ROADRecon: {privileged_cracked_accounts} cracked synced account(s) with active '
             'Entra roles, from {cracked_dcsync_accounts} cracked DCSync account(s) '
@@ -366,4 +387,5 @@ def analyze(db_path, users, uri, username, password, prefix, cracked_hash_lines=
             'Unresolved: {bloodhound_missing_or_ambiguous} BloodHound identity, '
             '{rid_mismatch} RID mismatch, {roadrecon_missing_or_ambiguous_synced} '
             'ROADRecon synced identity. Details: {output}').format(output=output, **counts)
-    return overview + '\n' + _format_role_statistics(statistics)
+    summary = overview + '\n' + _format_role_statistics(statistics)
+    return (summary, report) if return_report else summary

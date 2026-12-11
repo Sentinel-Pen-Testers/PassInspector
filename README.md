@@ -158,7 +158,7 @@ Parameter | Description
 -d, --dcsync | (Optional) File containing the output of a DCSync attack (DOMAIN\USER:RID:LMHASH:NTHASH:::).
 -db, --debug | (Optional) Enable debug messages.
 -dpi, --duplicate-password-identifier | (Optional) Assigns unique identifiers to passwords for detecting reuse without exposing plaintext.
--t, --threads | (Optional) Workers for Excel reports with at least 4,096 accounts. Defaults to four workers, limited by available CPUs, on free-threaded CPython 3.14 or later with the GIL disabled and XlsxWriter 3.2.9 or 3.3.5. Other configurations use the serial writer.
+-t, --threads | (Optional) Workers for Excel reports with at least 4,096 accounts and XlsxWriter 3.2.9 or 3.3.5. Regular Python can use `-t 4`; its default is one worker because the GIL can limit speedup. Free-threaded Python defaults to up to four workers. Other XlsxWriter versions use the serial writer.
 -e, --enabled | (Optional) File containing enabled domain users (DOMAIN\USERNAME or USERNAME). BloodHound JSON, Neo4j CSV, or automatic Neo4j queries are also supported.
 -fp, --file-prefix | (Optional) Custom file output prefix (default: timestamp).
 -k, --kerberoastable-users | (Optional) File containing Kerberoastable users. Overrides automatic Neo4j queries.
@@ -212,9 +212,16 @@ Global Administrator, Privileged Role Administrator, Privileged Authentication
 Administrator, and Application Administrator appear first, including zero counts.
 The JSON has the same breakdown under `role_statistics` and counts under
 `summary.role_counts`. A user with several roles appears under each applicable
-role, but is counted once within that role. Review the JSON summary's unresolved
-counts before treating zero matches
-as a negative finding. Keep the report with the same protections as the cracked
+role, but is counted once within that role. The `========== RESULTS ==========`
+section shows the total number of cracked synced accounts with active Entra roles
+and separate counts for the four priority roles. ROADRecon runs also add a
+`PRIVILEGED_ENTRA_ROLES` column to the Excel report. Each confirmed AD account row
+lists all matched role names, separated by semicolons; unmatched rows are blank.
+The column uses the confirmed AD account and SID RID, so equal usernames alone
+cannot populate it. The normal `CRACKED` column retains PassInspector's original
+hash matching rules, including when ROADRecon recovers a case-only hash match.
+Review the JSON summary's unresolved counts before treating zero matches as a
+negative finding. Keep the report with the same protections as the cracked
 password input; generated JSON reports are ignored by Git.
 
 To avoid name-based false matches, the comparison requires the DCSync domain and

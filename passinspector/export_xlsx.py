@@ -1,5 +1,7 @@
 from copy import copy
+from collections import deque
 from io import StringIO
+from itertools import islice
 import os
 import sys
 
@@ -26,17 +28,16 @@ MIN_PARALLEL_ROWS = 4096
 
 
 def _supports_parallel_export():
+    return xlsxwriter.__version__ in PARALLEL_XLSX_VERSIONS
+
+
+def _is_free_threaded():
     is_gil_enabled = getattr(sys, "_is_gil_enabled", None)
-    return (
-        sys.version_info >= (3, 14)
-        and is_gil_enabled is not None
-        and not is_gil_enabled()
-        and xlsxwriter.__version__ in PARALLEL_XLSX_VERSIONS
-    )
+    return is_gil_enabled is not None and not is_gil_enabled()
 
 
 def default_thread_count():
-    if _supports_parallel_export():
+    if _supports_parallel_export() and _is_free_threaded():
         return min(4, os.process_cpu_count() or 1)
     return 1
 
@@ -60,10 +61,15 @@ class _ParallelWorksheet(Worksheet):
 
         # XlsxWriter calculates row spans in groups of 16. Start each block at
         # a group boundary so its spans match those from the serial writer.
-        starts = range(0, self.dim_rowmax + 1, ROW_BLOCK_SIZE)
+        starts = iter(range(0, self.dim_rowmax + 1, ROW_BLOCK_SIZE))
         with ThreadPoolExecutor(max_workers=self.report_threads) as executor:
-            for xml in executor.map(self._serialize_rows, starts, buffersize=2 * self.report_threads):
-                self.fh.write(xml)
+            pending = deque(executor.submit(self._serialize_rows, start)
+                            for start in islice(starts, 2 * self.report_threads))
+            for start in starts:
+                self.fh.write(pending.popleft().result())
+                pending.append(executor.submit(self._serialize_rows, start))
+            while pending:
+                self.fh.write(pending.popleft().result())
 
 
 def create_formats(workbook):
@@ -78,10 +84,12 @@ def create_formats(workbook):
     return cell_format, header_format
 
 
-def get_headers(user_database):
+def get_headers(user_database, include_privileged_roles=False):
     headers = list(BASE_HEADERS)
     if any(getattr(user, "lacks_aes", False) for user in user_database):
         headers.append("LACKS_AES")
+    if include_privileged_roles:
+        headers.append("PRIVILEGED_ENTRA_ROLES")
     return headers
 
 
@@ -89,7 +97,7 @@ def format_pass_repeat_accounts(user):
     return ", ".join(map(str, getattr(user, "pass_repeat_accounts", [])))
 
 
-def prepare_data(user_database, headers):
+def prepare_data(user_database, headers, privileged_roles=None):
     """Prepares data for writing, tracks column widths, and determines conditional column visibility."""
     column_widths = [len(header) for header in headers]
     data = []
@@ -100,6 +108,7 @@ def prepare_data(user_database, headers):
     visibility_columns = [(index, header) for index, header in enumerate(headers)
                           if header in CONDITIONAL_HIDE_COLUMNS]
     include_lacks_aes = "LACKS_AES" in headers
+    include_privileged_roles = "PRIVILEGED_ENTRA_ROLES" in headers
 
     for user in user_database:
         notable_str = ", ".join(map(str, user.notable_password)) if user.notable_password else ""
@@ -115,6 +124,10 @@ def prepare_data(user_database, headers):
         ]
         if include_lacks_aes:
             values.append(str(getattr(user, "lacks_aes", False)))
+        if include_privileged_roles:
+            rid = getattr(user, 'rid', None)
+            identity = (f'{user.domain}\\{user.username}'.casefold(), int(rid)) if str(rid).isdigit() else None
+            values.append(privileged_roles.get(identity, '') if privileged_roles else '')
         data.append(values)
 
         for index in width_columns:
@@ -128,7 +141,7 @@ def prepare_data(user_database, headers):
     return data, column_widths, false_counts, total_rows
 
 
-def write_xlsx(file_date, user_database, threads=1):
+def write_xlsx(file_date, user_database, threads=1, privileged_roles=None):
     """Writes user data to an Excel file with formatting and hidden columns."""
     out_filename = f"passinspector_results_{file_date}.xlsx"
     print(f"Writing results in Excel format to {out_filename}")
@@ -147,14 +160,15 @@ def write_xlsx(file_date, user_database, threads=1):
 
         worksheet.freeze_panes(1, 0)  # Freeze top row
 
-        headers = get_headers(user_database)
+        headers = get_headers(user_database, include_privileged_roles=privileged_roles is not None)
 
         # Write headers
         for col, header in enumerate(headers):
             worksheet.write(0, col, header, header_format)
 
         # Prepare data
-        data, column_widths, false_counts, total_rows = prepare_data(user_database, headers)
+        data, column_widths, false_counts, total_rows = prepare_data(
+            user_database, headers, privileged_roles=privileged_roles)
 
         # Write data
         for row, row_values in enumerate(data, start=1):
