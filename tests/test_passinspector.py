@@ -10,7 +10,12 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT_DIR / "tests" / "data"
 PASSINSPECTOR = ROOT_DIR / "passinspector" / "passinspector.py"
 
-from passinspector.passinspector import count_pass_repeat, show_results
+from passinspector.passinspector import (
+    count_pass_repeat,
+    create_user_database,
+    perform_password_search,
+    show_results,
+)
 
 BASE_ARGS = [sys.executable, str(PASSINSPECTOR),
              "-d", str(DATA_DIR / "dcsync.txt"),
@@ -48,6 +53,44 @@ class PassInspectorTests(unittest.TestCase):
         self.assertEqual(user_database[0].pass_repeat_accounts, ["DOMAIN\\user2"])
         self.assertEqual(user_database[1].pass_repeat_accounts, ["DOMAIN\\user1"])
         self.assertEqual(user_database[2].pass_repeat_accounts, [])
+
+    def test_count_pass_repeat_excludes_the_same_object_not_matching_names(self):
+        first = SimpleNamespace(domain="DOMAIN", username="same", nthash="shared")
+        second = SimpleNamespace(domain="DOMAIN", username="same", nthash="shared")
+        users = [first, second, first]
+
+        with redirect_stdout(StringIO()):
+            self.assertIs(count_pass_repeat(users, threads=8), users)
+
+        self.assertEqual(first.pass_repeat, 3)
+        self.assertEqual(first.pass_repeat_accounts, ["DOMAIN\\same"])
+        self.assertEqual(second.pass_repeat_accounts, ["DOMAIN\\same", "DOMAIN\\same"])
+
+    def test_custom_search_preserves_term_order_and_repeated_matches(self):
+        plain = SimpleNamespace(password="Sample!", enabled=True)
+        leet = SimpleNamespace(password="S@mpl3!", enabled=False)
+        users = [leet, plain]
+
+        message, matches = perform_password_search(users, ["SAMPLE", "sample"])
+        self.assertEqual(matches, [plain, leet, plain, leet])
+        self.assertEqual(
+            message,
+            "There were 4 result(s) for the custom search terms SAMPLE, sample"
+            " (1 contained leetspeech). 2 of these belonged to enabled users.",
+        )
+        self.assertEqual(perform_password_search(users, []), ("", []))
+
+    def test_password_import_preserves_first_exact_match_and_password_parsing(self):
+        hashes = ["hash", "HASH", "empty", "absent"]
+        dcsync = [f"DOMAIN\\user{i}:0:lm:{nthash}:::" for i, nthash in enumerate(hashes)]
+        passwords = ["malformed", "hash:$HEX[613a62]", "hash:repeated", "HASH:UP:PER", "empty:"]
+
+        users = create_user_database(dcsync, [], passwords)
+
+        self.assertEqual(
+            [(user.password, user.cracked) for user in users],
+            [("a:b", True), ("UP:PER", True), ("", True), ("", False)],
+        )
 
     def test_aes_summary_counts_enabled_accounts_only(self):
         def user(username, enabled, lacks_aes):
@@ -129,7 +172,7 @@ class PassInspectorTests(unittest.TestCase):
         self.assertIn("Student accounts cracked: 1/1", output)
 
         import re, ast
-        match = re.search(r"DEBUG: Externally found users\n(\[.*?\])", output, re.S)
+        match = re.search(r"^DEBUG: Externally found users\n(\[.*\])$", output, re.M)
         self.assertIsNotNone(match, "Spray user debug data missing")
         users = ast.literal_eval(match.group(1))
         self.assertEqual(len(users), 5)

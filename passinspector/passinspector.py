@@ -1,18 +1,17 @@
 #!/usr/bin/env python
+import json
+import os
+import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 # Direct execution places this file's directory first on sys.path, where
-# passinspector.py shadows the passinspector package. Add the repository root
-# before importing package modules.
+# passinspector.py shadows the passinspector package.
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from neo4j import GraphDatabase
-import json
-import os
-import re
-from concurrent.futures import ThreadPoolExecutor
 from tqdm import tqdm
 from passinspector import dehexify, stats, export_xlsx, utils, user, lm_hash_cracker, roadrecon
 from passinspector.check_for_no_aes import check_for_no_aes
@@ -37,9 +36,6 @@ def main():
         return 1
 
     pi_data.get_filenames()
-
-    dcsync_results = []  # All results and values
-    user_database_cracked = []  # Values for any cracked user credential
 
     dcsync_file_lines = utils.open_file(pi_data.dcsync_filename, pi_data.debug)
     dcsync_file_lines, cleartext_creds = filter_dcsync_file(dcsync_file_lines)
@@ -78,10 +74,6 @@ def main():
         user_database = parse_local_hashes(user_database, pi_data.local_hash_filename)
 
     lm_hash_cracker.prompt_for_hashcat_binary(user_database)
-
-    for user in user_database:
-        if user.cracked:
-            user_database_cracked.append(user)
 
     # Create a progress bar with eight steps
     pbar = tqdm(total=8, desc="Calculating statistics", ncols=100, leave=False)
@@ -551,6 +543,10 @@ def replace_dcsync_domain_user_specific(pi_data, resolved_pairs, dcsync_file_lin
 def create_user_database(dcsync_file_lines, cleartext_creds, password_file_lines):
     user_database = []
     skipped_lines = []
+    passwords_by_hash = {}
+    for nthash, password in _cracked_password_entries(password_file_lines):
+        # Keep the same first matching entry as the original file scan.
+        passwords_by_hash.setdefault(nthash, password)
 
     # Wrap the iteration over the DCSync file lines with a tqdm progress bar
     for line in tqdm(dcsync_file_lines, desc="Importing users", leave=False):
@@ -569,7 +565,7 @@ def create_user_database(dcsync_file_lines, cleartext_creds, password_file_lines
         # Determine derived attributes
         has_lm = lmhash != "aad3b435b51404eeaad3b435b51404ee"  # Default empty LM hash
         blank_password = nthash == "31d6cfe0d16ae931b73c59d7e0c089c0"  # Default NT hash for blank password
-        password, cracked = check_if_cracked(nthash, password_file_lines)
+        password, cracked = _cracked_password_result(passwords_by_hash.get(nthash))
         local_pass_repeat = 0
         pass_repeat = 0
         student = False
@@ -617,17 +613,25 @@ def deduplicate_passwords(pi_data, password_file_lines):
     return unique_lines
 
 
+def _cracked_password_entries(lines):
+    for line in lines:
+        nthash, separator, password = line.strip().partition(":")
+        if separator:
+            yield nthash, password
+
+
+def _cracked_password_result(password):
+    if password is None:
+        return "", False
+    if "$HEX[" in password:
+        password = dehexify.dehexify(password)
+    return password, True
+
+
 def check_if_cracked(nt_hash, password_file_lines):
-    for line in password_file_lines:
-        try:
-            stored_nt_hash, password = line.strip().split(':', 1)
-        except ValueError:
-            continue
-        if stored_nt_hash == nt_hash:
-            if '$HEX[' in password:
-                password = dehexify.dehexify(password)
-            return password, True
-    # If this code is running, no password was found, so return false
+    for stored_hash, password in _cracked_password_entries(password_file_lines):
+        if stored_hash == nt_hash:
+            return _cracked_password_result(password)
     return "", False
 
 
@@ -685,154 +689,61 @@ def calculate_password_long_short(user_database):
 
 
 def perform_password_search(user_database_cracked, search_terms):
-    common_terms = ["password", "letmein", "welcome", "abc", "qwertz"]
-    common_seasons = ["spring", "summer", "fall", "autumn", "winter"]
-    common_keyboard_walks = ["qwerty", "asdf", "qaz", "zxc", "12345", "09876", "jkl", "xcvbn", "1q2w3e", "rewq"]
-    result_blank_passwords = []
-    result_common_terms = []
-    result_seasons = []
-    result_keyboard_walks = []
-    result_custom_search = []
-    stats = {
-        "blank_passwords": "",
-        "terms": "",
-        "seasons": "",
-        "keyboard_walks": "",
-        "custom_search": "",
-    }
-    counts = {
-        "blank_passwords": 0,
-        "terms": 0,
-        "seasons": 0,
-        "keyboard_walks": 0,
-        "custom_search": 0,
-    }
-    enabled_counts = {
-        "blank_passwords": 0,
-        "terms": 0,
-        "seasons": 0,
-        "keyboard_walks": 0,
-        "custom_search": 0,
-    }
+    if not search_terms:
+        return "", []
 
-    def inner_search(terms, users):
-        normal_count = 0
-        leet_count = 0
-        leet_text = ""
-        result_records = []
+    passwords = [(user, user.password.lower()) for user in user_database_cracked]
+    results = []
+    for term in search_terms:
+        plain = term.lower()
+        results.extend(user for user, password in passwords if plain in password)
 
-        for term in terms:
-            for user in users:
-                if term.lower() in user.password.lower():
-                    normal_count += 1
-                    result_records.append(user)
-            leet_terms = convert_to_leetspeak(term)
-            for leet_term in leet_terms:
-                for user in users:
-                    if leet_term.lower() in user.password.lower():
-                        leet_count += 1
-                        result_records.append(user)
+        before_leet = len(results)
+        for variant in convert_to_leetspeak(term):
+            leet = variant.lower()
+            results.extend(user for user, password in passwords if leet in password)
+        leet_count = len(results) - before_leet
 
-        if leet_count > 0:
-            leet_text = f" ({leet_count} contained leetspeech)"
-            normal_count += leet_count
+    if not results:
+        return "", []
 
-        return normal_count, leet_text, result_records
-
-    # Blank passwords
-    for user in user_database_cracked:
-        if user.nthash == "31d6cfe0d16ae931b73c59d7e0c089c0":
-            counts["blank_passwords"] += 1
-            result_blank_passwords.append(user)
-            if user.enabled:
-                enabled_counts["blank_passwords"] += 1
-
-    if counts["blank_passwords"] > 0:
-        stats[
-            "blank_passwords"] = f"There were {counts['blank_passwords']} account(s) found with blank passwords. {enabled_counts['blank_passwords']} of these belonged to enabled users."
-
-    # Common terms
-    counts["terms"], leet_text, result_common_terms = inner_search(common_terms, user_database_cracked)
-    enabled_counts["terms"] = sum(1 for user in result_common_terms if user.enabled)
-    if counts["terms"] > 0:
-        stats["terms"] = (f"There were {counts['terms']} password(s) found to contain common terms such as 'password', "
-                          f"'welcome', or 'letmein'{leet_text}. {enabled_counts['terms']} of these belonged to enabled users.")
-
-    # Seasons
-    counts["seasons"], leet_text, result_seasons = inner_search(common_seasons, user_database_cracked)
-    enabled_counts["seasons"] = sum(1 for user in result_seasons if user.enabled)
-    if counts["seasons"] > 0:
-        stats["seasons"] = (f"There were {counts['seasons']} password(s) found to contain seasons of the year "
-                            f"(Spring, Summer, Fall, Autumn, Winter){leet_text}. {enabled_counts['seasons']} of these belonged to enabled users.")
-
-    # Keyboard walks
-    counts["keyboard_walks"], leet_text, result_keyboard_walks = inner_search(common_keyboard_walks,
-                                                                              user_database_cracked)
-    enabled_counts["keyboard_walks"] = sum(1 for user in result_keyboard_walks if user.enabled)
-    if counts["keyboard_walks"] > 0:
-        stats["keyboard_walks"] = (f"There were {counts['keyboard_walks']} password(s) found to be keyboard walks, "
-                                   f"such as 'qwerty', 'zxc', or 'asdf'{leet_text}. {enabled_counts['keyboard_walks']} of these belonged to enabled users.")
-
-    # Custom search
-    if search_terms:
-        for term in search_terms:
-            count, leet_text, results = inner_search([term], user_database_cracked)
-            counts["custom_search"] += count
-            result_custom_search.extend(results)
-
-        enabled_counts["custom_search"] = sum(1 for user in result_custom_search if user.enabled)
-        if counts["custom_search"] > 0:
-            stats["custom_search"] = (f"There were {counts['custom_search']} result(s) for the custom search terms "
-                                      f"{', '.join(search_terms)}{leet_text}. {enabled_counts['custom_search']} of these belonged to enabled users.")
-
-    return (
-        stats["custom_search"],
-        result_custom_search,
+    enabled_count = sum(1 for user in results if user.enabled)
+    # The report has historically shown the leetspeak count for the last term.
+    leet_text = f" ({leet_count} contained leetspeech)" if leet_count else ""
+    message = (
+        f"There were {len(results)} result(s) for the custom search terms "
+        f"{', '.join(search_terms)}{leet_text}. {enabled_count} of these belonged to enabled users."
     )
+    return message, results
 
 
 def admin_password_inspection(user_database, threads):
+    admin_users = []
+    nonadmins_by_hash = {}
+    for user in user_database:
+        if user.is_admin:
+            admin_users.append(user)
+        else:
+            entry = nonadmins_by_hash.setdefault(user.nthash, {"users": [], "enabled": 0})
+            entry["users"].append(user.username)
+            if user.enabled:
+                entry["enabled"] += 1
+
     admin_password_matches = []
-    text_password_matches = ""
-
-    # Filter admin and non-admin users
-    admin_users = [user for user in user_database if user.is_admin]
-    non_admin_users = [user for user in user_database if not user.is_admin]
-
-    # Pre-build a mapping of nthash to non-admin usernames and enabled counts
-    hash_to_nonadmins = {}
-    for user in non_admin_users:
-        entry = hash_to_nonadmins.setdefault(user.nthash, {"users": [], "enabled": 0})
-        entry["users"].append(user.username)
-        if user.enabled:
-            entry["enabled"] += 1
-
     enabled_admin_matches = 0
+    for admin in admin_users:
+        matches = nonadmins_by_hash.get(admin.nthash)
+        if matches:
+            if admin.enabled:
+                enabled_admin_matches += 1
+            admin_password_matches.append({
+                "ADMIN_USER": admin.username,
+                "NTHASH": admin.nthash,
+                "NON_ADMIN_USERS": matches["users"],
+                "ENABLED_NON_ADMIN_USERS": matches["enabled"],
+            })
 
-    def inspect_admin(admin):
-        matches = hash_to_nonadmins.get(admin.nthash)
-        if not matches:
-            return None
-        return {
-            "ADMIN_USER": admin.username,
-            "NTHASH": admin.nthash,
-            "NON_ADMIN_USERS": matches["users"],
-            "ENABLED_NON_ADMIN_USERS": matches["enabled"],
-            "ADMIN_ENABLED": admin.enabled,
-        }
-
-    with ThreadPoolExecutor(max_workers=threads) as executor:
-        for result in executor.map(inspect_admin, admin_users):
-            if result:
-                if result["ADMIN_ENABLED"]:
-                    enabled_admin_matches += 1
-                admin_password_matches.append({
-                    "ADMIN_USER": result["ADMIN_USER"],
-                    "NTHASH": result["NTHASH"],
-                    "NON_ADMIN_USERS": result["NON_ADMIN_USERS"],
-                    "ENABLED_NON_ADMIN_USERS": result["ENABLED_NON_ADMIN_USERS"],
-                })
-
+    text_password_matches = ""
     if admin_password_matches:
         text_password_matches = (
             f"There were {len(admin_password_matches)} instance(s) of an administrative user "
@@ -844,11 +755,7 @@ def admin_password_inspection(user_database, threads):
 
 
 def lm_hash_inspection(user_database, threads=4):
-    def inspect(user):
-        return user if user.has_lm else None
-
-    with ThreadPoolExecutor(max_workers=threads) as executor:
-        lm_hash_users = [user for user in executor.map(inspect, user_database) if user]
+    lm_hash_users = [user for user in user_database if user.has_lm]
 
     enabled_lm_hash_users = sum(1 for user in lm_hash_users if user.enabled)
 
@@ -1279,16 +1186,9 @@ def filter_dcsync_file(dcsync_file_lines):
 
 
 def calc_duplicate_password_identifier(user_database, threads=4):
-    nthash_to_id = {}
-    for nthash in {user.nthash for user in user_database}:
-        nthash_to_id[nthash] = len(nthash_to_id)
-
-    def assign_identifier(user):
+    nthash_to_id = {nthash: index for index, nthash in enumerate({user.nthash for user in user_database})}
+    for user in user_database:
         user.pass_identifier = nthash_to_id[user.nthash]
-
-    with ThreadPoolExecutor(max_workers=threads) as executor:
-        list(executor.map(assign_identifier, user_database))
-
     return user_database
 
 
@@ -1303,27 +1203,16 @@ def add_cleartext_creds(user_database, cleartext_creds):
 
 
 def count_pass_repeat(user_database, threads=4):
-    nthash_counts = {}
-    nthash_accounts = {}
+    accounts_by_hash = {}
     for user in user_database:
-        nthash_counts[user.nthash] = nthash_counts.get(user.nthash, 0) + 1
-        nthash_accounts.setdefault(user.nthash, []).append(user)
+        name = f"{user.domain}\\{user.username}"
+        accounts_by_hash.setdefault(user.nthash, []).append((user, name))
 
-    def assign_count(user):
-        user.pass_repeat = nthash_counts.get(user.nthash, 0)
-        user.pass_repeat_accounts = [
-            f"{matching_user.domain}\\{matching_user.username}"
-            for matching_user in nthash_accounts.get(user.nthash, [])
-            if matching_user is not user
-        ]
-
-    with ThreadPoolExecutor(max_workers=threads) as executor:
-        list(tqdm(executor.map(assign_count, user_database),
-                  total=len(user_database),
-                  desc="Counting password repeats (May take a while)",
-                  ncols=80,
-                  file=sys.stdout,
-                  leave=False))
+    for user in tqdm(user_database, desc="Counting password repeats (May take a while)",
+                     ncols=80, file=sys.stdout, leave=False):
+        accounts = accounts_by_hash[user.nthash]
+        user.pass_repeat = len(accounts)
+        user.pass_repeat_accounts = [name for account, name in accounts if account is not user]
 
     return user_database
 
@@ -1606,12 +1495,9 @@ def process_hashes(hash_filename):
 
 
 def parse_local_hashes(user_database, local_hash_filename):
-    local_hashes = process_hashes(local_hash_filename)
-
+    local_hash_counts = Counter(process_hashes(local_hash_filename))
     for user in user_database:
-        for comparison_hash in local_hashes:
-            if comparison_hash == user.nthash:
-                user.local_pass_repeat += 1
+        user.local_pass_repeat += local_hash_counts[user.nthash]
     return user_database
 
 

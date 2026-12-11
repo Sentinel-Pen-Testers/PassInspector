@@ -39,8 +39,16 @@ def fix_bad_passwords(user_database):
 
 
 def check_group_member(user_database, group_members, attribute):
+    if not group_members:
+        return user_database
+
+    members = {
+        (member["USERNAME"].lower(), member["DOMAIN"].lower())
+        for member in group_members
+    }
     for user in user_database:
-        user.check_membership(group_members, attribute)
+        if (user.username.lower(), user.domain.lower()) in members:
+            setattr(user, attribute, True)
     return user_database
 
 
@@ -195,10 +203,12 @@ def gather_arguments():
                                                      'that will be sprayed.')
 
     parser.add_argument('-t', '--threads', type=int, default=4,
-                        help='(OPTIONAL) Number of threads to use for intensive operations (default: 4)')
+                        help='(OPTIONAL) Accepted for compatibility. Local statistics run without worker threads.')
 
     # Parse the command-line arguments
     args = parser.parse_args()
+    if args.threads < 1:
+        parser.error("--threads must be a positive integer")
 
     global DEBUG_MODE
     DEBUG_MODE = args.debug

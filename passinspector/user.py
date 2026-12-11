@@ -45,21 +45,23 @@ class User:
     def check_notable_password(self):
         if not self.password:
             return
-        if self.username.lower() in self.password.lower() or self.password.lower() in self.username.lower():
+        username = self.username.lower()
+        password = self.password.lower()
+        if username in password or password in username:
             self.notable_password.append("Username in Password")
-        if self.username.lower() == self.password.lower():
+        if username == password:
             self.notable_password.append("Username is Password")
 
         seasons = ["spring", "summer", "fall", "autumn", "winter"]
-        if any(season in self.password.lower() for season in seasons):
+        if any(season in password for season in seasons):
             self.notable_password.append("Season")
 
         common_keyboard_walks = ["qwerty", "asdf", "qaz", "zxc", "12345", "09876", "jkl", "xcvbn", "1q2w3e", "rewq"]
-        if any(walk in self.password.lower() for walk in common_keyboard_walks):
+        if any(walk in password for walk in common_keyboard_walks):
             self.notable_password.append("Keyboard Walk")
 
         common_terms = ["password", "letmein", "welcome", "abc", "qwertz"]
-        if any(common_term in self.password.lower() for common_term in common_terms):
+        if any(common_term in password for common_term in common_terms):
             self.notable_password.append("Common Term")
 
     def check_blank_password(self):
